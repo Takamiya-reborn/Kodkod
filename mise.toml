@@ -1,0 +1,6 @@
+[tools]
+go = "1.27.5"
+
+[tasks.build]
+description = "构建并直接覆盖 kodkod.exe（不留 ~ 备份）"
+run = 'powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1'
