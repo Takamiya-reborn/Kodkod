@@ -1,3 +1,5 @@
-kodkod.exe
-*.exe~
-*.log
+dns-backup.json
+ca.crt
+ca.key
+*.log*
+probe-cache.json
