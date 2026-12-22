@@ -1,16 +1,23 @@
-# 运行时产物（工作目录）
+# 运行时产物
 /logs/
 /ca.crt
 /ca.key
 /probe-cache.json
-/dnscrypt-proxy/
-/*.dll
-/*.sys
+/dnscrypt-proxy/kodkod.toml
+/dnscrypt-proxy/run.log
+/windivert/
 /*.log
 
 # 构建产物
 /kodkod.exe
 /kodkod_debug.exe
+/.cache/
 
 # 第三方参考源码镜像
 .tmp/
+# build 嵌入产物（build.ps1 生成，不入库）
+build/dnscrypt-proxy.exe
+build/dnscrypt-proxy.toml
+build/WinDivert.dll
+build/WinDivert64.sys
+build/WinDivert32.sys

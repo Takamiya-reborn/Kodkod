@@ -1,4 +1,4 @@
-package dnscrypt
+package dns
 
 import (
 	"fmt"
@@ -57,18 +57,3 @@ func findTailComment(line string) string {
 	return ""
 }
 
-// itoa 端口转字符串
-func itoa(port int) string {
-	if port == 0 {
-		return "0"
-	}
-	if port < 0 {
-		return ""
-	}
-	digits := ""
-	for port > 0 {
-		digits = string(rune('0'+port%10)) + digits
-		port = port / 10
-	}
-	return digits
-}

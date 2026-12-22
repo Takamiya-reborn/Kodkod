@@ -7,14 +7,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Takamiya-reborn/kodkod/internal/alog"
+	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/Takamiya-reborn/kodkod/internal/asset"
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/config"
-	"github.com/Takamiya-reborn/kodkod/internal/dnscrypt"
+	"github.com/Takamiya-reborn/kodkod/internal/dns"
 	"github.com/Takamiya-reborn/kodkod/internal/intercept"
-	"github.com/Takamiya-reborn/kodkod/internal/proxy"
-	"github.com/Takamiya-reborn/kodkod/internal/resolver"
+	"github.com/Takamiya-reborn/kodkod/internal/server"
 	"github.com/Takamiya-reborn/kodkod/internal/stats"
 )
 
@@ -25,10 +24,10 @@ type Engine struct {
 	workDir     string
 	cfg         config.Options
 	merged      *config.Config
-	dnscryptMgr *dnscrypt.Manager
-	resolver    *resolver.DomainResolver
+	dnscryptMgr *dns.Manager
+	resolver    *dns.DomainResolver
 	runner      *intercept.Runner
-	servers     *proxy.Servers
+	servers     *server.Servers
 	statsInst   *stats.Stats
 	stopCh      chan struct{}
 }
@@ -41,39 +40,39 @@ func New() *Engine {
 // Start 启动引擎全流程
 func Run() {
 	if err := defaultEngine.Start(); err != nil {
-		alog.Error("engine start failed: %v", err)
+		log.Error("engine start failed: %v", err)
 	}
 }
 
 func (e *Engine) Start() error {
-	alog.Info("engine starting...")
-	// 1. 释放资源
+	log.Info("engine starting...")
+	// 提取缺失的第三方文件
+	exeDir, _ := os.Getwd()
 	if e.workDir == "" {
-		exeDir, _ := os.Getwd()
-		workDir, err := asset.ExtractAll(exeDir)
-		if err != nil {
-			alog.Warn("extract assets failed: %v", err)
-		}
-		e.workDir = workDir
+		e.workDir = exeDir
+	}
+	dnscryptDir, windivertDir, extErr := asset.ExtractAll(exeDir)
+	if extErr != nil {
+		log.Warn("extract assets failed: %v", extErr)
 	}
 	// 加载配置
 	appFS := config.AppFS()
 	loaded, cfgErr := config.Load(appFS, "config.json")
 	if cfgErr != nil {
-		alog.Warn("config load failed: %v", cfgErr)
+		log.Warn("config load failed: %v", cfgErr)
 		return cfgErr
 	}
 	e.merged = loaded.Build()
-	alog.Info("config loaded: proxyPort=%d domains=%d", e.merged.HTTPProxyPort, len(e.merged.GetDomainPatterns()))
+	log.Info("config loaded: proxyPort=%d domains=%d", e.merged.HTTPProxyPort, len(e.merged.GetDomainPatterns()))
 
 	// 4. dnscrypt 启动
 	dnscryptPort := portFrom(5533)
-	intercept.InitDLL(e.workDir)
-	mgr := dnscrypt.New(filepath.Join(e.workDir, "dnscrypt-proxy"))
-	dnscryptEndpoint, err := mgr.Start(dnscryptPort)
-	alog.Info("dnscrypt started")
+	intercept.InitDLL(windivertDir)
+	mgr := dns.New(dnscryptDir)
+	dnsEndpoint, err := mgr.Start(dnscryptPort)
+	log.Info("dnscrypt started")
 	if err != nil {
-		alog.Warn("dnscrypt start failed: %v", err)
+		log.Warn("dnscrypt start failed: %v", err)
 	}
 	e.dnscryptMgr = mgr
 	// 2. 解析器
@@ -85,54 +84,54 @@ func (e *Engine) Start() error {
 			Port: fb.Port,
 		})
 	}
-	client := resolver.NewDnsClient(dnscryptEndpoint, fallbackAddrs)
+	client := dns.NewDnsClient(dnsEndpoint, fallbackAddrs)
 	probeCache := filepath.Join(e.workDir, "probe-cache.json")
-	ipService := resolver.NewIPAddressService(client)
+	ipService := dns.NewIPAddressService(client)
 
-	domainResolver := resolver.NewDomainResolver(ipService, probeCache)
+	domainResolver := dns.NewDomainResolver(ipService, probeCache)
 	domainResolver.Load()
-	alog.Info("probe cache loaded")
+	log.Info("probe cache loaded")
 	domainResolver.TestSpeed()
 	go runTestSpeed(domainResolver)
 	e.resolver = domainResolver
 
 
 	// 3. 证书
-	alog.Info("starting certs...")
+	log.Info("starting certs...")
 	certService := &cert.Service{}
 	if err := certService.Start(e.workDir); err != nil {
-		alog.Warn("cert init failed: %v", err)
+		log.Warn("cert init failed: %v", err)
 	}
 	cert.InstallCA(e.workDir, "Kodkod")
-	alog.Info("ca installed")
+	log.Info("ca installed")
 
 	// 4. 启动拦截器
-	alog.Info("starting interceptors...")
+	log.Info("starting interceptors...")
 	runner := intercept.NewRunner()
 	if err := runner.StartDnsInterceptor(func(domain string) bool {
 		return e.merged.IsMatch(domain)
 	}); err != nil {
-		alog.Warn("dns intercept failed: %v", err)
+		log.Warn("dns intercept failed: %v", err)
 	}
-	ports := proxy.Ports{
-		HTTP:  proxy.GetAvailablePort(80),
-		HTTPS: proxy.GetAvailablePort(443),
-		SSH:   proxy.GetAvailablePort(22),
-		Git:   proxy.GetAvailablePort(9418),
+	ports := server.Ports{
+		HTTP:  server.GetAvailablePort(80),
+		HTTPS: server.GetAvailablePort(443),
+		SSH:   server.GetAvailablePort(22),
+		Git:   server.GetAvailablePort(9418),
 	}
 	runner.StartTcpInterceptor(80, ports.HTTP)
 	runner.StartTcpInterceptor(443, ports.HTTPS)
 	runner.StartTcpInterceptor(22, ports.SSH)
 	runner.StartTcpInterceptor(9418, ports.Git)
-	alog.Info("tcp interceptors done")
+	log.Info("tcp interceptors done")
 	e.runner = runner
-	alog.Info("servers starting...")
+	log.Info("servers starting...")
 
 	// 5. 启动代理服务
 	statsInst := &stats.Stats{}
-	servers, err := proxy.StartServers(ports, e.merged, certService, domainResolver, statsInst)
+	servers, err := server.StartServers(ports, e.merged, certService, domainResolver, statsInst)
 	if err != nil {
-		alog.Warn("servers start failed: %v", err)
+		log.Warn("servers start failed: %v", err)
 	}
 	e.servers = servers
 	e.running = true
@@ -153,7 +152,7 @@ func portFrom(minPort int) int {
 }
 
 // runTestSpeed 后台测速循环
-func runTestSpeed(resolver *resolver.DomainResolver) {
+func runTestSpeed(resolver *dns.DomainResolver) {
 	for {
 		time.Sleep(1 * time.Second)
 		resolver.TestSpeed()

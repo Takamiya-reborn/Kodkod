@@ -1,6 +1,6 @@
-package resolver
+package dns
 
-import "github.com/Takamiya-reborn/kodkod/internal/alog"
+import "github.com/Takamiya-reborn/kodkod/internal/log"
 
 import (
 	"net"
@@ -125,7 +125,7 @@ func (r *DomainResolver) TestSpeed() {
 		r.endpoints[key] = newAddrs
 		r.mu.Unlock()
 		if changed(old, newAddrs) {
-			alog.Info("speed test updated %s:%d", host, port)
+			log.Info("speed test updated %s:%d", host, port)
 		}
 	}
 }

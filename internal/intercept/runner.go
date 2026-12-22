@@ -2,6 +2,8 @@ package intercept
 
 import (
 	"github.com/miekg/dns"
+
+	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"sync"
 )
 
@@ -38,9 +40,12 @@ func (r *Runner) StartDnsInterceptor(match func(string) bool) error {
 		for {
 			length, addr, err := divert.Recv(packet)
 			if err != nil {
+				log.Error("dns recv failed: %v", err)
 				return
 			}
-			if modified, respLen := InterceptDnsPacket(packet[:length], ic); modified {
+			log.Debug("dns packet received %d bytes", length)
+			modified, respLen := InterceptDnsPacket(packet[:length], ic)
+			if modified {
 				newAddr := *addr
 				if newAddr.Flags&FlagLoopback == 0 {
 					newAddr.Flags &^= FlagOutbound
@@ -71,6 +76,7 @@ func InterceptDnsPacket(data []byte, ic *DnsInterceptor) (bool, int) {
 	payload := data[payloadOffset:]
 	msg := new(dns.Msg)
 	if err := msg.Unpack(payload); err != nil {
+		log.Debug("dns unpack failed: %v", err)
 		return false, len(data)
 	}
 	if len(msg.Question) == 0 {

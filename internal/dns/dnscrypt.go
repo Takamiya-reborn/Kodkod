@@ -1,4 +1,4 @@
-package dnscrypt
+package dns
 
 import (
 	"net"
@@ -32,6 +32,7 @@ func (m *Manager) Start(port int) (*net.UDPAddr, error) {
 	}
 	cmd := exec.Command(m.exePath)
 	cmd.Dir = filepath.Dir(m.tomlPath)
+	cmd.Args = append(cmd.Args, "--config", m.runtimeToml())
 	logFile := filepath.Join(filepath.Dir(m.tomlPath), "run.log")
 	handle, openErr := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if openErr == nil {
@@ -43,6 +44,11 @@ func (m *Manager) Start(port int) (*net.UDPAddr, error) {
 	}
 	m.cmd = cmd
 	return &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}, nil
+}
+
+// runtimeToml 运行时配置路径（与原始 toml 分离）
+func (m *Manager) runtimeToml() string {
+	return filepath.Join(filepath.Dir(m.tomlPath), "kodkod.toml")
 }
 
 // Stop 停止子进程

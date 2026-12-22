@@ -1,4 +1,4 @@
-package proxy
+package server
 
 import (
 	"net"
@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/Takamiya-reborn/kodkod/internal/alog"
+	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/config"
 )
@@ -72,7 +72,7 @@ func (s *TlsServer) forward(w http.ResponseWriter, r *http.Request, cfg *config.
 	}
 	proxy := &httputil.ReverseProxy{
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			alog.Error("forward error: %v", err)
+			log.Error("forward error: %v", err)
 		},
 		Rewrite: s.rewriteFn(cfg),
 	}
@@ -103,7 +103,7 @@ func (s *TlsServer) rewriteFn(cfg *config.DomainConfig) func(*httputil.ProxyRequ
 		target := resolveDestination(scheme, host, cfg.Destination, path, pr.In.URL.RawQuery)
 		parsed, err := url.Parse(target)
 		if err != nil {
-			alog.Warn("invalid destination %s: %v", target, err)
+			log.Warn("invalid destination %s: %v", target, err)
 			return
 		}
 		pr.Out.URL = parsed

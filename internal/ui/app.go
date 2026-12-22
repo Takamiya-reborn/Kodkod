@@ -1,9 +1,9 @@
-package app
+package ui
 
 import (
 	"context"
 
-	"github.com/Takamiya-reborn/kodkod/internal/alog"
+	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/Takamiya-reborn/kodkod/internal/engine"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -36,7 +36,7 @@ func (a *App) GetFlowStatistics() map[string]interface{} {
 
 // GetLogs 获取最近日志
 func (a *App) GetLogs() []map[string]interface{} {
-	lines := alog.Default().Recent(300)
+	lines := log.Default().Recent(300)
 	result := make([]map[string]interface{}, 0)
 	for _, line := range lines {
 		result = append(result, map[string]interface{}{

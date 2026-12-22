@@ -1,57 +1,53 @@
 package asset
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 )
 
 var (
-	dnscryptSource  fs.FS
-	windivertSource fs.FS
+	files    map[string][]byte
+	baseDir  string
 )
 
-// embed 子路径（根包注入的资源FS根为 third_party/assets）
-const (
-	dnscryptSubPath  = "third_party/assets/dnscrypt-proxy"
-	windivertSubPath = "third_party/assets/windivert"
-)
-
-// SetSource 注入第三方资源FS
-func SetSource(dnscrypt fs.FS, windivert fs.FS) {
-	dnscryptSource = dnscrypt
-	windivertSource = windivert
+// SetSource 注入嵌入的第三方文件（文件名 -> 内容）
+func SetSource(source map[string][]byte) {
+	files = source
 }
 
-// ExtractSub 解压子目录到目标路径
-func ExtractSub(source fs.FS, sub string, target string) error {
-	if err := os.MkdirAll(target, 0755); err != nil {
-		return err
-	}
-	entries, err := fs.ReadDir(source, sub)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		dstPath := filepath.Join(target, entry.Name())
-		if entry.IsDir() {
-			os.MkdirAll(dstPath, 0755)
+// runtimeDir 运行时目录
+const runtimeDir = "dnscrypt-proxy"
+
+// ExtractAll 提取缺失的文件到工作目录
+// 返回 dnscrypt 所在目录与 WinDivert 所在目录
+func ExtractAll(base string) (string, string, error) {
+	dnscryptDir := filepath.Join(base, "dnscrypt-proxy")
+	windivertDir := filepath.Join(base, "windivert")
+	os.MkdirAll(dnscryptDir, 0755)
+	os.MkdirAll(windivertDir, 0755)
+	var err error
+	for name, data := range files {
+		target := filepath.Join(dnscryptDir, name)
+		if name == runtimeDir {
 			continue
 		}
-		data, err := fs.ReadFile(source, sub+"/"+entry.Name())
-		if err != nil {
-			return err
+		if isWinDivert(name) {
+			target = filepath.Join(windivertDir, name)
 		}
-		os.WriteFile(dstPath, data, 0644)
+		if _, statErr := os.Stat(target); statErr == nil {
+			continue
+		}
+		if writeErr := os.WriteFile(target, data, 0644); writeErr != nil && err == nil {
+			err = writeErr
+		}
 	}
-	return nil
+	return dnscryptDir, windivertDir, err
 }
-// ExtractAll releases the third-party resources to the exe directory
-func ExtractAll(baseDir string) (string, error) {
-	dErr := ExtractSub(dnscryptSource, dnscryptSubPath, filepath.Join(baseDir, "dnscrypt-proxy"))
-	wErr := ExtractSub(windivertSource, windivertSubPath, baseDir)
-	if dErr != nil {
-		return baseDir, dErr
+// isWinDivert 判断是否为 WinDivert 产物
+func isWinDivert(name string) bool {
+	switch name {
+	case "WinDivert.dll", "WinDivert64.sys", "WinDivert32.sys":
+		return true
 	}
-	return baseDir, wErr
+	return false
 }

@@ -1,11 +1,11 @@
-package proxy
+package server
 
 import (
 	"crypto/tls"
 	"net"
 	"net/http"
 
-	"github.com/Takamiya-reborn/kodkod/internal/alog"
+	"github.com/Takamiya-reborn/kodkod/internal/log"
 )
 
 // ListenAndServeTLS 启动HTTPS监听
@@ -20,7 +20,7 @@ func (s *TlsServer) ListenAndServeTLS(port int) error {
 		if acceptErr != nil {
 			return acceptErr
 		}
-		alog.Info("tls accept")
+		log.Info("tls accept")
 		go s.handleTLSConn(conn)
 	}
 }
@@ -82,13 +82,13 @@ func (s *TlsServer) handleTLSConn(conn net.Conn) {
 			}
 			serverCert, certErr := s.certPool.GetOrCreateServerCert(name)
 			if certErr != nil {
-				alog.Warn("server cert failed: %v", certErr)
+				log.Warn("server cert failed: %v", certErr)
 			}
 			return &tls.Config{Certificates: []tls.Certificate{serverCert}}, nil
 		},
 	})
 	if hsErr := tlsConn.Handshake(); hsErr != nil {
-		alog.Warn("handshake failed: %v", hsErr)
+		log.Warn("handshake failed: %v", hsErr)
 		conn.Close()
 		return
 	}
