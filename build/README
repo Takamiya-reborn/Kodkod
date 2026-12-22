@@ -1,3 +1,0 @@
-build.ps1 产物（嵌入运行时）：
-  dnscrypt-proxy.exe / dnscrypt-proxy.toml  (来自官方子模块构建)
-  WinDivert.dll / WinDivert64.sys / WinDivert32.sys  (来自官方 Release)
