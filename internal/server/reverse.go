@@ -1,22 +1,23 @@
 package server
 
 import (
+	"fmt"
 	"net"
 	"net/http"
-	"fmt"
 	"net/http/httputil"
 	"net/url"
 	"strings"
 
-	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/config"
+	"github.com/Takamiya-reborn/kodkod/internal/log"
+	"github.com/Takamiya-reborn/kodkod/internal/stats"
 )
 
 // TlsServer HTTPS 反向代理（443）
 type TlsServer struct {
 	cfg      *config.Config
-	certPool *cert.Service
+	certs    *cert.Service
 	resolver ReverseResolver
 }
 
@@ -26,44 +27,19 @@ type ReverseResolver interface {
 }
 
 // NewTlsServer 创建 TLS 反向代理
-func NewTlsServer(cfg *config.Config, certs *cert.Service, resolver ReverseResolver) *TlsServer {
-	return &TlsServer{cfg: cfg, certPool: certs, resolver: resolver}
-}
-
-// Handler HTTP 处理链
-// 命中配置 -> 反向代理；未命中 -> 404 或 statistics
-func (s *TlsServer) Handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", s.serve)
-	return mux
-}
-
-// serve 反向代理处理
-func (s *TlsServer) serve(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/flowStatistics" {
-		writeStats(w)
-		return
-	}
-	entry, ok := s.cfg.TryGetDomainConfig(hostname(r.Host))
-	if !ok {
-		// 未配置域名 -> 421 错误
-		http.Error(w, "unmatched host", http.StatusBadRequest)
-		return
-	}
-	s.forward(w, r, entry.Config)
-}
-
-// hostname 获取请求主机名
-func hostname(host string) string {
-	host = strings.TrimSpace(host)
-	if index := strings.LastIndex(host, ":"); index > 0 {
-		host = host[:index]
-	}
-	return strings.ToLower(host)
+func NewTlsServer(cfg *config.Config, certs *cert.Service, resolver ReverseResolver) *Server {
+	return &Server{cfg: cfg, certs: certs, resolver: resolver}
 }
 
 // forward 转发请求
-func (s *TlsServer) forward(w http.ResponseWriter, r *http.Request, cfg *config.DomainConfig) {
+func (s *Server) forward(w http.ResponseWriter, r *http.Request, cfg *config.DomainConfig) {
+	s.forwardWithTracker(w, r, cfg, s.stats)
+}
+
+func (s *Server) forwardWithTracker(w http.ResponseWriter, r *http.Request, cfg *config.DomainConfig, tracker *stats.Stats) {
+	if cfg == nil {
+		cfg = &config.DomainConfig{TLSSni: true}
+	}
 	// 配置了自定义响应则直接响应
 	if cfg.Response != nil {
 		w.WriteHeader(cfg.Response.StatusCode)
@@ -82,13 +58,13 @@ func (s *TlsServer) forward(w http.ResponseWriter, r *http.Request, cfg *config.
 	}
 	target := resolveDestination(scheme, r.Host, cfg.Destination, r.URL.Path, r.URL.RawQuery)
 	transport := s.transport(cfg, scheme)
-	proxy.Transport = transport
+	proxy.Transport = flowTransport{transport: transport, tracker: tracker}
 	proxy.ServeHTTP(w, r)
 	_ = target
 }
 
 // rewriteFn 生成请求重写函数
-func (s *TlsServer) rewriteFn(cfg *config.DomainConfig) func(*httputil.ProxyRequest) {
+func (s *Server) rewriteFn(cfg *config.DomainConfig) func(*httputil.ProxyRequest) {
 	return func(pr *httputil.ProxyRequest) {
 		// 使用 Host 请求头（与原版 context.Request.Host 一致）
 		host := pr.In.Host
@@ -121,7 +97,7 @@ func resolveDestination(scheme string, host string, destination string, path str
 	}
 	// 确保前缀以 / 结尾，避免路径直接拼接
 	if !strings.HasSuffix(prefix, "/") {
-		prefix = prefix + "/";
+		prefix = prefix + "/"
 	}
 	trimmed := strings.TrimPrefix(path, "/")
 	target := prefix + trimmed
@@ -132,11 +108,11 @@ func resolveDestination(scheme string, host string, destination string, path str
 }
 
 // transport 生成自定义传输层（带SNI和IP解析）
-func (s *TlsServer) transport(cfg *config.DomainConfig, scheme string) http.RoundTripper {
+func (s *Server) transport(cfg *config.DomainConfig, scheme string) http.RoundTripper {
 	return &customTransport{
 		cfg:      cfg,
 		scheme:   scheme,
-		certPool: s.certPool,
+		certs:    s.certs,
 		resolver: s.resolver,
 	}
 }

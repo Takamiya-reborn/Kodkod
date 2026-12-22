@@ -17,7 +17,7 @@ import (
 type customTransport struct {
 	cfg      *config.DomainConfig
 	scheme   string
-	certPool *cert.Service
+	certs    *cert.Service
 	resolver ReverseResolver
 }
 

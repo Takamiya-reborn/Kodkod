@@ -1,0 +1,44 @@
+package cert
+
+import (
+	"fmt"
+	"os"
+	"syscall"
+	"unsafe"
+)
+
+var shell32 = syscall.NewLazyDLL("shell32.dll")
+var procShellExecute = shell32.NewProc("ShellExecuteW")
+
+// ElevateInstallCert 通过UAC弹窗安装CA证书
+// exe自身以runas提权执行install-cert子命令
+func ElevateInstallCert() error {
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("find executable for CA installer: %w", err)
+	}
+	verb, err := syscall.UTF16PtrFromString("runas")
+	if err != nil {
+		return fmt.Errorf("prepare elevation request: %w", err)
+	}
+	exe, err := syscall.UTF16PtrFromString(exePath)
+	if err != nil {
+		return fmt.Errorf("prepare executable path: %w", err)
+	}
+	args, err := syscall.UTF16PtrFromString("install-cert")
+	if err != nil {
+		return fmt.Errorf("prepare CA installer arguments: %w", err)
+	}
+	result, _, _ := procShellExecute.Call(
+		0,
+		uintptr(unsafe.Pointer(verb)),
+		uintptr(unsafe.Pointer(exe)),
+		uintptr(unsafe.Pointer(args)),
+		0,
+		1, // SW_SHOWNORMAL
+	)
+	if result <= 32 {
+		return fmt.Errorf("ShellExecuteW failed with code %d", result)
+	}
+	return nil
+}

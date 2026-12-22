@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"embed"
+	"fmt"
+	"os"
+	"runtime/debug"
 
-	"github.com/Takamiya-reborn/kodkod/internal/asset"
+	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/engine"
+	"github.com/Takamiya-reborn/kodkod/internal/log"
+	"github.com/Takamiya-reborn/kodkod/internal/sysnet"
 	"github.com/Takamiya-reborn/kodkod/internal/ui"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -16,38 +21,57 @@ import (
 //go:embed ui
 var assets embed.FS
 
-// 嵌入的第三方产物（build.ps1 生成）
-var (
-	//go:embed build/dnscrypt-proxy.exe
-	dnscryptExe embed.FS
-	//go:embed build/dnscrypt-proxy.toml
-	dnscryptToml embed.FS
-	//go:embed build/WinDivert.dll
-	windivertDll   embed.FS
-	windivertSys64 embed.FS
-	//go:embed build/WinDivert32.sys
-	windivertSys32 embed.FS
-)
+//go:embed build/icon.ico
+var trayIconFS embed.FS
 
 func main() {
-	asset.SetSource(map[string][]byte{
-		"dnscrypt-proxy.exe":  readFile(dnscryptExe, "build/dnscrypt-proxy.exe"),
-		"dnscrypt-proxy.toml": readFile(dnscryptToml, "build/dnscrypt-proxy.toml"),
-		"WinDivert.dll":       readFile(windivertDll, "build/WinDivert.dll"),
-		"WinDivert64.sys":     readFile(windivertSys64, "build/WinDivert64.sys"),
-		"WinDivert32.sys":     readFile(windivertSys32, "build/WinDivert32.sys"),
-	})
+	defer func() {
+		if rec := recover(); rec != nil {
+			if err := os.WriteFile("panic_main.txt", fmt.Appendf(nil, "%v\n%s", rec, debug.Stack()), 0644); err != nil {
+				fmt.Fprintf(os.Stderr, "write panic_main.txt: %v\npanic: %v\n%s", err, rec, debug.Stack())
+			}
+		}
+	}()
+	println("main enter")
+	// uninstall 子命令: 清理残留(证书/代理/git配置)
+	var cmdArg string
+	if len(os.Args) > 1 {
+		cmdArg = os.Args[1]
+	}
+	switch cmdArg {
+	case "install-cert":
+		// 提权子进程: 加载已有CA文件并安装
+		service := &cert.Service{}
+		caDir := cert.AppDataCertDir()
+		if err := service.LoadFrom(caDir); err != nil {
+			os.Exit(1)
+		}
+		if service.InstallCA() {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	case "uninstall":
+		cert.RemoveCA("Kodkod")
+		sysnet.Restore()
+		sysnet.RestoreGitProxy()
+		return
+	}
+	println("after uninstall branch")
 	theApp := ui.NewApp()
 	err := wails.Run(&options.App{
 		Title:       "Kodkod",
 		Width:       640,
 		Height:      480,
+		StartHidden: false,
 		AssetServer: &assetserver.Options{Assets: assets},
 		Bind: []interface{}{
 			theApp,
 		},
 		OnBeforeClose: func(ctx context.Context) bool {
-			// 关闭窗口隐藏到后台继续运行
+			if !ui.ShouldHideOnClose() {
+				return false
+			}
+			// 关闭窗口但保留程序和托盘图标。
 			runtime.WindowHide(ctx)
 			return true
 		},
@@ -56,19 +80,28 @@ func main() {
 		},
 		OnStartup: func(ctx context.Context) {
 			theApp.SetCtx(ctx)
-			go engine.Default().Start()
+			go func() {
+				if err := ui.RunTray(ctx, trayIconFS); err != nil {
+					log.Error("tray init failed: %v", err)
+				}
+			}()
+			go func() {
+				defer func() {
+					if rec := recover(); rec != nil {
+						os.WriteFile("panic_engine.txt", fmt.Appendf(nil, "%v\n%s", rec, debug.Stack()), 0644)
+					}
+				}()
+				engine.Default().Start()
+			}()
 		},
 	})
+	println("wails returned nil")
 	if err != nil {
-		panic(err)
+		f, ferr := os.Create("wails_error.txt")
+		if ferr == nil {
+			f.WriteString(err.Error())
+			f.Close()
+		}
+		os.Exit(1)
 	}
-}
-
-// readFile 从嵌入FS读取单个文件（路径为嵌入声明时的完整路径）
-func readFile(source embed.FS, name string) []byte {
-	data, err := source.ReadFile(name)
-	if err != nil {
-		return nil
-	}
-	return data
 }

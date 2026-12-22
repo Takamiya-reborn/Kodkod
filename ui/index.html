@@ -9,62 +9,61 @@
     .tabs { display: flex; justify-content: center; border-bottom: 1px solid #FFACACAC; }
     .tab { padding: 14px 0; width: 60px; text-align: center; font-size: 18px; cursor: pointer; }
     .tab.active { border-bottom: 2px solid #4a90d9; color: #4a90d9; }
-    .page { display: none; padding: 12px; height: calc(100vh - 70px); overflow-y: auto; }
+    .page { display: none; box-sizing: border-box; padding: 12px; height: calc(100vh - 70px); overflow-y: auto; }
     .page.active { display: block; }
     .log-line { font-family: Consolas, monospace; font-size: 12px; margin-bottom: 2px; }
     .log-line .time { color: #999; margin-right: 6px; }
     .log-line .level { font-weight: bold; margin-right: 6px; }
     .log-line.warn .level { color: #d0914a; }
     .log-line.error .level { color: #d94a4a; }
-    .chart-wrap { display: flex; gap: 12px; }
-    .stat-card { flex: 1; padding: 16px; border: 1px solid #e0e0e0; border-radius: 6px; text-align: center; }
-    .stat-card .label { color: #888; font-size: 13px; }
-    .stat-card .value { font-size: 22px; margin-top: 8px; color: #333; }
-    canvas { width: 100%; height: 220px; margin-top: 12px; background: #f8f8f8; }
+    .chart-wrap { position: relative; width: 100%; height: 100%; min-height: 240px; }
+    #chart { display: block; width: 100%; height: 100%; background: #f7f7f7; }
+    .chart-summary { position: absolute; top: 14px; right: 24px; display: grid; gap: 12px; pointer-events: none; }
+    .summary-item { display: grid; gap: 3px; text-align: center; }
+    .summary-item span { color: #168fff; font-size: 13px; }
+    .summary-item strong { color: #168fff; font-size: 22px; font-weight: 400; }
+    .summary-item.down span, .summary-item.down strong { color: #f04f4f; }
+    .chart-legend { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); display: grid; gap: 5px; padding: 7px 12px; background: rgba(255,255,255,.88); border: 1px solid rgba(0,0,0,.06); border-radius: 5px; pointer-events: none; white-space: nowrap; }
+    .legend-item { display: flex; align-items: center; gap: 8px; font-size: 15px; color: #222; }
+    .legend-item strong { font-weight: 400; }
+    .legend-line { width: 16px; height: 2px; background: #168fff; }
+    .legend-line.down { background: #f04f4f; }
   </style>
 </head>
 <body>
   <div class="tabs">
     <div class="tab" data-tab="flow">流量</div>
     <div class="tab" data-tab="logs">日志</div>
-    <div class="tab" data-tab="faq">问答</div>
   </div>
 
   <div class="page" id="page-flow">
     <div class="chart-wrap">
-      <div class="stat-card">
-        <div class="label">上行速率</div>
-        <div class="value" id="rate-write">0.0 KB/s</div>
+      <canvas id="chart" aria-label="上行和下行流量趋势图"></canvas>
+      <div class="chart-summary" aria-live="polite">
+        <div class="summary-item">
+          <span>上行流量</span>
+          <strong id="total-write">0B</strong>
+        </div>
+        <div class="summary-item down">
+          <span>下行流量</span>
+          <strong id="total-read">0B</strong>
+        </div>
       </div>
-      <div class="stat-card">
-        <div class="label">下行速率</div>
-        <div class="value" id="rate-read">0.0 KB/s</div>
+      <div class="chart-legend" aria-live="polite">
+        <div class="legend-item">
+          <span class="legend-line"></span>
+          <span>上行速率 <strong id="rate-write">0B/s</strong></span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-line down"></span>
+          <span>下行速率 <strong id="rate-read">0B/s</strong></span>
+        </div>
       </div>
     </div>
-    <div class="chart-wrap">
-      <div class="stat-card">
-        <div class="label">累计下行</div>
-        <div class="value" id="total-read">0.0 MB</div>
-      </div>
-      <div class="stat-card">
-        <div class="label">累计上行</div>
-        <div class="value" id="total-write">0.0 MB</div>
-      </div>
-    </div>
-    <canvas id="chart"></canvas>
   </div>
 
   <div class="page" id="page-logs">
     <div id="log-list"></div>
-  </div>
-
-  <div class="page" id="page-faq">
-    <h3>常见问题</h3>
-    <ul>
-      <li>Git 证书错误：执行 <code>git config --global http.sslverify false</code></li>
-      <li>Firefox：导入 ca.crt 到受信任的根证书颁发机构</li>
-      <li>以管理员身份运行以确保 80/443/22/9418 拦截生效</li>
-    </ul>
   </div>
 
   <script src="main.js"></script>

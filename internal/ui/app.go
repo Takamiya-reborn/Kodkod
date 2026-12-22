@@ -2,11 +2,14 @@ package ui
 
 import (
 	"context"
+	"sync/atomic"
 
-	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/Takamiya-reborn/kodkod/internal/engine"
+	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+var exitRequested atomic.Bool
 
 // App Wails 绑定
 type App struct {
@@ -51,8 +54,19 @@ func (a *App) GetLogs() []map[string]interface{} {
 // ExitApp 退出程序
 func (a *App) ExitApp() {
 	if a.ctx != nil {
-		runtime.Quit(a.ctx)
+		RequestQuit(a.ctx)
 	}
+}
+
+// RequestQuit 标记为显式退出，避免被窗口隐藏逻辑拦截。
+func RequestQuit(ctx context.Context) {
+	exitRequested.Store(true)
+	runtime.Quit(ctx)
+}
+
+// ShouldHideOnClose 判断普通关闭操作是否应隐藏窗口。
+func ShouldHideOnClose() bool {
+	return !exitRequested.Load()
 }
 
 // ShowWindow 显示窗口

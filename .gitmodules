@@ -1,3 +1,0 @@
-[submodule "dnscrypt-proxy"]
-	path = dnscrypt-proxy
-	url = https://github.com/DNSCrypt/dnscrypt-proxy.git

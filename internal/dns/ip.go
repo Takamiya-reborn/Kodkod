@@ -8,9 +8,9 @@ import (
 
 // IPAddressService IP延迟测试与缓存
 type IPAddressService struct {
-	mu        sync.Mutex
-	elapsed   map[string]*elapsedEntry
-	client    *DnsClient
+	mu      sync.Mutex
+	elapsed map[string]*elapsedEntry
+	client  *DnsClient
 }
 
 // elapsedEntry IP延迟缓存
@@ -29,7 +29,7 @@ func NewIPAddressService(client *DnsClient) *IPAddressService {
 
 // GetAddresses 并行获取可连接IP并按延迟排序
 func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
-	addresses := s.client.Resolve(domain, port, false)
+	addresses := s.client.Resolve(domain, port)
 	if len(addresses) == 0 {
 		return nil
 	}
@@ -68,7 +68,7 @@ func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 }
 
 // maxDuration 无穷大时间
-var maxDuration = time.Duration(1 << 63 - 1)
+var maxDuration = time.Duration(1<<63 - 1)
 
 // measure 测量到指定IP的延迟
 func (s *IPAddressService) measure(addr net.IP, port int) time.Duration {

@@ -1,11 +1,10 @@
-package intercept
+package sysnet
 
 import (
-
 	"golang.org/x/sys/windows/registry"
 )
 
-// getRegistryValue 读取 HKCU 注册表字符串值
+// getRegistryValue 读取注册表字符串值
 func getRegistryValue(path string, name string) string {
 	key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE)
 	if err != nil {
@@ -16,7 +15,7 @@ func getRegistryValue(path string, name string) string {
 	return value
 }
 
-// setRegistryValue 写入 HKCU 注册表字符串值
+// setRegistryValue 写入注册表字符串值
 func setRegistryValue(path string, name string, value string) {
 	key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.SET_VALUE)
 	if err != nil {
