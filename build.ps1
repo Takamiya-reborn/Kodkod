@@ -32,13 +32,13 @@ if ($running) {
 Write-Host "[2/5] Updating submodule dnscrypt-proxy ..."
 git submodule update --init
 
-$winDivertDir = Join-Path $PSScriptRoot "build\windivert"
+$winDivertDir = Join-Path $PSScriptRoot ".tmp\windivert"
 $winDivertDll = Join-Path $winDivertDir "WinDivert.dll"
 if (-not (Test-Path $winDivertDll)) {
     Write-Host "Downloading WinDivert 2.2.2 (official release)..."
-    $zip = Join-Path $winDivertDir "WinDivert.zip"
+    $zip = Join-Path $winDivertDir "WinDivert-2.2.2-A.zip"
     New-Item -ItemType Directory -Force -Path $winDivertDir | Out-Null
-    Invoke-WebRequest -Uri "https://github.com/basil-ps/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip" -OutFile $zip
+    Invoke-WebRequest -Uri "https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip" -OutFile $zip
     Expand-Archive -Path $zip -DestinationPath $winDivertDir -Force
     Copy-Item "$winDivertDir\WinDivert-2.2.2-A\x64\WinDivert.dll" $winDivertDir
     Copy-Item "$winDivertDir\WinDivert-2.2.2-A\x64\WinDivert64.sys" $winDivertDir

@@ -11,7 +11,6 @@
 # 构建产物
 /kodkod.exe
 /kodkod_debug.exe
-/.cache/
 
 # 第三方参考源码镜像
 .tmp/
