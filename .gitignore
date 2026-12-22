@@ -1,5 +1,16 @@
-dns-backup.json
-ca.crt
-ca.key
-*.log*
-probe-cache.json
+# 运行时产物（工作目录）
+/logs/
+/ca.crt
+/ca.key
+/probe-cache.json
+/dnscrypt-proxy/
+/*.dll
+/*.sys
+/*.log
+
+# 构建产物
+/kodkod.exe
+/kodkod_debug.exe
+
+# 第三方参考源码镜像
+.tmp/
