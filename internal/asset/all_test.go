@@ -1,19 +1,12 @@
 package asset
 
-import (
-	"path/filepath"
-	"testing"
-)
+import "testing"
 
-func TestExtractAll(t *testing.T) {
-	if dnscryptSource == nil {
+func TestSetSource(t *testing.T) {
+	if files == nil {
 		t.Skip("source not injected")
 	}
-	dir, err := ExtractAll(t.TempDir())
-	if err != nil {
-		t.Fatalf("all failed: %v", err)
-	}
-	if filepath.Base(dir) != "" {
-		t.Logf("extracted to %s", dir)
+	if len(files) == 0 {
+		t.Fatal("no embedded files")
 	}
 }

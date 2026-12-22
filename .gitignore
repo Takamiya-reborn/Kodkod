@@ -5,7 +5,7 @@
 /probe-cache.json
 /dnscrypt-proxy/kodkod.toml
 /dnscrypt-proxy/run.log
-/windivert/
+/runtime/
 /*.log
 
 # 构建产物
@@ -20,3 +20,4 @@ build/dnscrypt-proxy.toml
 build/WinDivert.dll
 build/WinDivert64.sys
 build/WinDivert32.sys
+/build/LICENSE

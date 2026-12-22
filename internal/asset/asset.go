@@ -15,22 +15,16 @@ func SetSource(source map[string][]byte) {
 	files = source
 }
 
-// runtimeDir 运行时目录
-const runtimeDir = "dnscrypt-proxy"
-
 // ExtractAll 提取缺失的文件到工作目录
 // 返回 dnscrypt 所在目录与 WinDivert 所在目录
 func ExtractAll(base string) (string, string, error) {
-	dnscryptDir := filepath.Join(base, "dnscrypt-proxy")
-	windivertDir := filepath.Join(base, "windivert")
+	dnscryptDir := filepath.Join(base, "runtime", "dnscrypt-proxy")
+	windivertDir := filepath.Join(base, "runtime", "windivert")
 	os.MkdirAll(dnscryptDir, 0755)
 	os.MkdirAll(windivertDir, 0755)
 	var err error
 	for name, data := range files {
 		target := filepath.Join(dnscryptDir, name)
-		if name == runtimeDir {
-			continue
-		}
 		if isWinDivert(name) {
 			target = filepath.Join(windivertDir, name)
 		}

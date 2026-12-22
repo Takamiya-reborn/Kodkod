@@ -84,8 +84,10 @@ func InterceptDnsPacket(data []byte, ic *DnsInterceptor) (bool, int) {
 	}
 	first := msg.Question[0]
 	if !ic.IsIntercept(&first) {
+		log.Debug("dns not intercepted: %s type=%d", first.Name, first.Qtype)
 		return false, len(data)
 	}
+	log.Debug("dns hijacked: %s", first.Name)
 	response := ic.BuildResponse(msg)
 	respBytes, packErr := response.Pack()
 	if packErr != nil {

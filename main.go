@@ -23,7 +23,7 @@ var (
 	//go:embed build/dnscrypt-proxy.toml
 	dnscryptToml embed.FS
 	//go:embed build/WinDivert.dll
-	windivertDll embed.FS
+	windivertDll   embed.FS
 	windivertSys64 embed.FS
 	//go:embed build/WinDivert32.sys
 	windivertSys32 embed.FS
@@ -31,11 +31,11 @@ var (
 
 func main() {
 	asset.SetSource(map[string][]byte{
-		"dnscrypt-proxy.exe":  readFile(dnscryptExe),
-		"dnscrypt-proxy.toml": readFile(dnscryptToml),
-		"WinDivert.dll":       readFile(windivertDll),
-		"WinDivert64.sys":     readFile(windivertSys64),
-		"WinDivert32.sys":     readFile(windivertSys32),
+		"dnscrypt-proxy.exe":  readFile(dnscryptExe, "build/dnscrypt-proxy.exe"),
+		"dnscrypt-proxy.toml": readFile(dnscryptToml, "build/dnscrypt-proxy.toml"),
+		"WinDivert.dll":       readFile(windivertDll, "build/WinDivert.dll"),
+		"WinDivert64.sys":     readFile(windivertSys64, "build/WinDivert64.sys"),
+		"WinDivert32.sys":     readFile(windivertSys32, "build/WinDivert32.sys"),
 	})
 	theApp := ui.NewApp()
 	err := wails.Run(&options.App{
@@ -64,14 +64,11 @@ func main() {
 	}
 }
 
-// readFile 从嵌入FS读取单个文件
-func readFile(source embed.FS) []byte {
-	entries, _ := source.ReadDir(".")
-	for _, entry := range entries {
-		data, err := source.ReadFile(entry.Name())
-		if err == nil && len(data) > 0 {
-			return data
-		}
+// readFile 从嵌入FS读取单个文件（路径为嵌入声明时的完整路径）
+func readFile(source embed.FS, name string) []byte {
+	data, err := source.ReadFile(name)
+	if err != nil {
+		return nil
 	}
-	return nil
+	return data
 }
