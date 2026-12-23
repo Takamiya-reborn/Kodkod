@@ -2,7 +2,7 @@
 
 <p align="center"><img src="build/logo.png" width="160" alt="Kodkod"></p>
 
-_güiña（Leopardus guigna），动物界—脊索动物门—哺乳纲—食肉目—猫科—豹猫属，美洲最小的野猫，栖于智利与阿根廷的温带雨林。"Kodkod"是马普切语对潘帕斯猫的误读；2025 年 IUCN 将 güiña 从易危降为无危——数据更全了，而不是它过得更好。_
+<font color="gray">_güiña（Leopardus guigna），动物界—脊索动物门—哺乳纲—食肉目—猫科—豹猫属，美洲最小的野猫，栖于智利与阿根廷的温带雨林。"Kodkod"是马普切语对潘帕斯猫的误读。_</font>
 
 **线路优化工具（系统代理模式），Windows 单文件，软件内有移除产生的证书的接口，真正零残留。本机工具，只做线路优化与防污染，不是代理**
 
