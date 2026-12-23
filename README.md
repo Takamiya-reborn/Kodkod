@@ -1,10 +1,10 @@
-<h1 align="center">Kodkod</h1>
+<h1 align="center"><b>Kodkod</b></h1>
 
 <p align="center"><img src="build/logo.png" width="160" alt="Kodkod"></p>
 
-_Kodkod（西班牙语 güiña），学名 Leopardus guigna，猫科豹猫属。美洲体型最小的野生猫科动物，体重仅 1.4–3.0 千克，栖息于智利与阿根廷的温带雨林及灌木丛，擅攀爬，捕食小型鸟类与啮齿类。独居、行踪隐秘，IUCN 红色名录易危（VU）。_
+_güiña（Leopardus guigna），动物界—脊索动物门—哺乳纲—食肉目—猫科—豹猫属，美洲最小的野猫，栖于智利与阿根廷的温带雨林。"Kodkod"是马普切语对潘帕斯猫的误读；2025 年 IUCN 将 güiña 从易危降为无危——数据更全了，而不是它过得更好。_
 
-线路优化工具（系统代理模式），Windows 单文件，软件内有移除产生的证书的接口，真正零残留。本机工具，只做线路优化与防污染，不是代理。
+**线路优化工具（系统代理模式），Windows 单文件，软件内有移除产生的证书的接口，真正零残留。本机工具，只做线路优化与防污染，不是代理**
 
 <p>支持：<img src="https://img.shields.io/badge/GitHub-000?style=flat&logo=github&logoColor=white" alt="GitHub" valign="middle"> <img src="https://img.shields.io/badge/Steam-171d25?style=flat&logo=steam&logoColor=white" alt="Steam" valign="middle"></p>
 
