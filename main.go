@@ -59,6 +59,14 @@ func main() {
 		return
 	}
 	println("after uninstall branch")
+	// 单例锁: 双开会误报Clash冲突且退出时互相踩掉代理设置
+	ok, releaseMutex := acquireSingleInstance()
+	if !ok {
+		// 已有实例在跑: 唤起其主窗口再退出, 避免用户以为程序没反应
+		SignalShowWindow()
+		return
+	}
+	defer releaseMutex()
 	theApp := ui.NewApp()
 	err := wails.Run(&options.App{
 		Title:       "Kodkod",
@@ -82,6 +90,8 @@ func main() {
 		},
 		OnStartup: func(ctx context.Context) {
 			theApp.SetCtx(ctx)
+			// 第二实例双击启动时唤起主窗口
+			go AwaitShowRequests(ctx, func() { ui.ShowWindow(ctx) })
 			go func() {
 				if err := ui.RunTray(ctx, trayIconFS); err != nil {
 					log.Error("tray init failed: %v", err)
