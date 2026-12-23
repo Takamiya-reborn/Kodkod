@@ -14,12 +14,12 @@ import (
 )
 
 // DoH端点(IP字面量), 多端点并行合并防黑洞边缘
+// 只收国内可达端点: 跨境DoH(1.1.1.1/8.8.8.8)被墙时每个死源给冷查询固定+4s,
+// Steam客户端联网检查等不了这个延迟, 会被判离线
 var dohEndpoints = []string{
 	"https://223.5.5.5/dns-query",
 	"https://1.12.12.12/dns-query",
 	"https://120.53.53.53/dns-query",
-	"https://1.1.1.1/dns-query",
-	"https://8.8.8.8/dns-query",
 }
 
 // dohQuery DoH查询(并行所有端点,合并去重)

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/Takamiya-reborn/kodkod/internal/config"
-	"golang.org/x/net/http2"
 )
 
 // transportCache 传输层缓存, 复用连接池与HTTP/2
@@ -31,10 +30,12 @@ func transportFor(cfg *config.DomainConfig, resolver ReverseResolver) http.Round
 
 // customTransport 自定义传输层, 支持SNI与IP解析
 type customTransport struct {
-	cfg       *config.DomainConfig
-	resolver  ReverseResolver
-	inner     *http.Transport
-	deadMu    sync.Mutex
+	cfg      *config.DomainConfig
+	resolver ReverseResolver
+	inner    *http.Transport
+	lastMu   sync.Mutex
+	lastAddr net.IP // 最近一次成功拨号的IP, 用于连接期失败记忆
+	deadMu   sync.Mutex
 	deadUntil map[string]time.Time // 失败IP记忆, 到期前跳过
 }
 
@@ -44,7 +45,7 @@ const deadIPPeriod = 3 * time.Minute
 // errNotAttempted 候选全被跳过, 未实际连接
 var errNotAttempted = errors.New("no candidate attempted")
 
-// newCustomTransport 构造传输层(内部连接池+HTTP/2)
+// newCustomTransport 构造传输层(纯HTTP/1.1: 失败重放语义可靠, 升级请求原生支持)
 func newCustomTransport(cfg *config.DomainConfig, resolver ReverseResolver) *customTransport {
 	t := &customTransport{
 		cfg:       cfg,
@@ -55,23 +56,36 @@ func newCustomTransport(cfg *config.DomainConfig, resolver ReverseResolver) *cus
 		Proxy:                 nil,
 		DialContext:           t.dialPlain,
 		DialTLSContext:        t.dialTLSContext,
-		MaxIdleConns:          256,
-		MaxIdleConnsPerHost:   32,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
+		TLSHandshakeTimeout:   6 * time.Second,
+		ResponseHeaderTimeout: 5 * time.Second,
 		ExpectContinueTimeout: time.Second,
-	}
-	// 自定义DialTLS时需显式挂载HTTP/2
-	if h2, err := http2.ConfigureTransports(t.inner); err == nil {
-		h2.ReadIdleTimeout = 30 * time.Second
-		h2.PingTimeout = 15 * time.Second
 	}
 	return t
 }
 
-// RoundTrip 实现传输接口
+// RoundTrip 实现传输接口, 连接期失败也记死IP防复用黑洞连接
 func (t *customTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return t.inner.RoundTrip(req)
+	resp, err := t.inner.RoundTrip(req)
+	if err != nil && req.Context().Err() == nil {
+		t.lastMu.Lock()
+		addr := t.lastAddr
+		t.lastMu.Unlock()
+		if addr != nil {
+			t.markDead(addr)
+		}
+		t.inner.CloseIdleConnections()
+	}
+	return resp, err
+}
+
+// setLastAddr 记录最近拨号成功的IP
+func (t *customTransport) setLastAddr(addr net.IP) {
+	t.lastMu.Lock()
+	t.lastAddr = addr
+	t.lastMu.Unlock()
 }
 
 // isDead 该IP是否在失败记忆期内
@@ -138,6 +152,7 @@ func (t *customTransport) tryCandidates(dial func(net.IP) (net.Conn, error), add
 			t.markDead(addr)
 			continue
 		}
+		t.setLastAddr(addr)
 		return conn, nil
 	}
 	if !attempted {
@@ -146,14 +161,71 @@ func (t *customTransport) tryCandidates(dial func(net.IP) (net.Conn, error), add
 	return nil, lastErr
 }
 
-// dialCandidates 解析并尝试候选IP, 全失败则失效测速缓存
-func (t *customTransport) dialCandidates(host string, port string, portNum int, dial func(net.IP) (net.Conn, error), fallback func() (net.Conn, error)) (net.Conn, error) {
+// raceCandidates 并发竞速候选IP, 首个成功者胜出, 其余关闭; 全死返回errNotAttempted
+func (t *customTransport) raceCandidates(dial func(net.IP) (net.Conn, error), addresses []net.IP, maxRace int) (net.Conn, error) {
+	alive := make([]net.IP, 0, len(addresses))
+	for _, addr := range addresses {
+		if !t.isDead(addr) {
+			alive = append(alive, addr)
+		}
+	}
+	if len(alive) == 0 {
+		return nil, errNotAttempted
+	}
+	if len(alive) > maxRace {
+		alive = alive[:maxRace]
+	}
+	type result struct {
+		conn net.Conn
+		addr net.IP
+	}
+	results := make(chan result, len(alive))
+	var wg sync.WaitGroup
+	for _, addr := range alive {
+		wg.Add(1)
+		go func(a net.IP) {
+			defer wg.Done()
+			conn, err := dial(a)
+			if err != nil {
+				t.markDead(a)
+				return
+			}
+			results <- result{conn: conn, addr: a}
+		}(addr)
+	}
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	first := <-results
+	if first.conn == nil {
+		return nil, errNotAttempted
+	}
+	// 迟到的成功者直接关闭
+	go func() {
+		for r := range results {
+			r.conn.Close()
+		}
+	}()
+	t.setLastAddr(first.addr)
+	t.revive(first.addr)
+	return first.conn, nil
+}
+
+// dialCandidates 解析并尝试候选IP, 全失败则失效测速缓存; race为true时并发竞速
+func (t *customTransport) dialCandidates(host string, port string, portNum int, dial func(net.IP) (net.Conn, error), fallback func() (net.Conn, error), race bool) (net.Conn, error) {
 	// .invalid探测域名直接拒绝
 	if strings.HasSuffix(strings.ToLower(host), ".invalid") {
 		return nil, fmt.Errorf("probe host rejected: %s", host)
 	}
 	addresses := t.resolver.Resolve(host, portNum)
-	conn, err := t.tryCandidates(dial, addresses)
+	try := t.tryCandidates
+	if race {
+		try = func(d func(net.IP) (net.Conn, error), addrs []net.IP) (net.Conn, error) {
+			return t.raceCandidates(d, addrs, 8)
+		}
+	}
+	conn, err := try(dial, addresses)
 	if err == nil {
 		return conn, nil
 	}
@@ -235,7 +307,7 @@ func (t *customTransport) dialPlain(ctx context.Context, network string, address
 		},
 		func() (net.Conn, error) {
 			return t.dialReal(network, host, port, nil)
-		})
+		}, false)
 }
 
 // parsePort 解析端口字符串
@@ -267,10 +339,12 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 			if dialErr != nil {
 				return nil, dialErr
 			}
+			// 握手硬限时, 防半死边缘挂死拨号
+			conn.SetDeadline(time.Now().Add(6 * time.Second))
 			finalSni := config.ApplySniIPAddress(sni, addr)
 			tlsConn := tls.Client(conn, &tls.Config{
 				ServerName: finalSni,
-				NextProtos: []string{"h2", "http/1.1"},
+				NextProtos: []string{"http/1.1"},
 				// 关闭内置验证后由verifyPeer手动校验证书链
 				InsecureSkipVerify: true,
 				VerifyPeerCertificate: func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
@@ -281,23 +355,26 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 				conn.Close()
 				return nil, hsErr
 			}
-			// 握手成功清除失败记忆
+			// 握手完成清deadline, 连接交回连接池
+			conn.SetDeadline(time.Time{})
 			t.revive(addr)
 			return tlsConn, nil
 		},
 		func() (net.Conn, error) {
 			// 兜底必须返回已握手TLS连接
 			return t.dialReal(network, host, port, func(conn net.Conn) (net.Conn, error) {
+				conn.SetDeadline(time.Now().Add(6 * time.Second))
 				tlsConn := tls.Client(conn, &tls.Config{
 					ServerName: host,
-					NextProtos: []string{"h2", "http/1.1"},
+					NextProtos: []string{"http/1.1"},
 				})
 				if hsErr := tlsConn.HandshakeContext(ctx); hsErr != nil {
 					return nil, hsErr
 				}
+				conn.SetDeadline(time.Time{})
 				return tlsConn, nil
 			})
-		})
+		}, true)
 }
 
 // verifyPeer 手动校验证书链+域名, ignoreMismatch仅放宽域名

@@ -81,7 +81,8 @@ func (s *IPAddressService) Invalidate() {
 // maxDuration 无穷大时间
 var maxDuration = time.Duration(1<<63 - 1)
 
-// measure 测IP可用性, 443做真实TLS握手防黑洞
+// measure 测IP可用性: 443做TLS握手+HTTP首字节探测, 80做HTTP首字节探测, 其余端口只测TCP连接
+// TCP握手通但数据被吞的半死边缘握手最快, 只按连接延迟排序会让冷启动第一枪打歪
 func (s *IPAddressService) measure(addr net.IP, domain string, port int) time.Duration {
 	key := addr.String() + ":" + itoa(port)
 	s.mu.Lock()
@@ -93,34 +94,69 @@ func (s *IPAddressService) measure(addr net.IP, domain string, port int) time.Du
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(addr.String(), itoa(port)), 5*time.Second)
 	elapsed := time.Since(start)
-	entry := &elapsedEntry{expiry: time.Now().Add(5 * time.Minute)}
+	entry := &elapsedEntry{expiry: time.Now().Add(1 * time.Minute)}
 	if err != nil {
 		entry.elapsed = maxDuration
 		entry.expiry = time.Now().Add(1 * time.Minute)
-	} else {
-		if port == 443 {
-			// 握手须有deadline, 防ClientHello挂死黑洞
-			conn.SetDeadline(time.Now().Add(5 * time.Second))
-			tlsConn := tls.Client(conn, &tls.Config{
-				ServerName:         domain,
-				InsecureSkipVerify: true,
-			})
-			hsErr := tlsConn.Handshake()
-			elapsed = time.Since(start)
+	} else if port == 443 {
+		// TLS握手+真实请求测TTFB, 握手通但传输黑洞的半死边缘也要淘汰
+		conn.SetDeadline(time.Now().Add(6 * time.Second))
+		tlsConn := tls.Client(conn, &tls.Config{
+			ServerName:         domain,
+			InsecureSkipVerify: true,
+		})
+		if hsErr := tlsConn.Handshake(); hsErr != nil {
 			conn.Close()
-			if hsErr != nil {
-				entry.elapsed = maxDuration
-				entry.expiry = time.Now().Add(1 * time.Minute)
-			} else {
-				entry.elapsed = elapsed
-			}
-		} else {
-			entry.elapsed = elapsed
-			conn.Close()
+			entry.elapsed = maxDuration
+			entry.expiry = time.Now().Add(1 * time.Minute)
+			s.mu.Lock()
+			s.elapsed[key] = entry
+			s.mu.Unlock()
+			return entry.elapsed
 		}
+		if !httpProbe(tlsConn, domain, entry, start) {
+			conn.Close()
+			s.mu.Lock()
+			s.elapsed[key] = entry
+			s.mu.Unlock()
+			return entry.elapsed
+		}
+		conn.Close()
+	} else if port == 80 {
+		// 明文HTTP同样做首字节探测, 探测全程3s限时
+		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		if !httpProbe(conn, domain, entry, start) {
+			conn.Close()
+			s.mu.Lock()
+			s.elapsed[key] = entry
+			s.mu.Unlock()
+			return entry.elapsed
+		}
+		conn.Close()
+	} else {
+		entry.elapsed = elapsed
+		conn.Close()
 	}
 	s.mu.Lock()
 	s.elapsed[key] = entry
 	s.mu.Unlock()
 	return entry.elapsed
+}
+
+// httpProbe 发GET等首字节, 证明数据通路; 失败置死返回false, 成功回填实测耗时
+func httpProbe(conn net.Conn, domain string, entry *elapsedEntry, start time.Time) bool {
+	request := "GET / HTTP/1.1\r\nHost: " + domain + "\r\nUser-Agent: kodkod-probe\r\nConnection: close\r\n\r\n"
+	buf := make([]byte, 1)
+	if _, wErr := conn.Write([]byte(request)); wErr != nil {
+		entry.elapsed = maxDuration
+		entry.expiry = time.Now().Add(1 * time.Minute)
+		return false
+	}
+	if _, rErr := conn.Read(buf); rErr != nil {
+		entry.elapsed = maxDuration
+		entry.expiry = time.Now().Add(1 * time.Minute)
+		return false
+	}
+	entry.elapsed = time.Since(start)
+	return true
 }

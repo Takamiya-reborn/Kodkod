@@ -21,6 +21,10 @@ func (t flowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 101协议切换响应的Body是连接本体, 包一层会丢Write接口导致websocket切换失败
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return resp, nil
+	}
 	if resp.Body != nil {
 		resp.Body = flowReadCloser{ReadCloser: resp.Body, tracker: t.tracker, flowType: stats.Read}
 	}

@@ -65,7 +65,7 @@ func (e *Engine) Start() error {
 	}
 	client := dns.NewDnsClient(fallbacks)
 	ipService := dns.NewIPAddressService(client)
-	e.resolver = dns.NewDomainResolver(ipService, "")
+	e.resolver = dns.NewDomainResolver(ipService, client, "")
 	go runTestSpeed(e.resolver)
 
 	// 证书: 先免提权安装, 残留再弹UAC

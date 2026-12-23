@@ -9,17 +9,26 @@ const state = {
   hoverPoints: null, // 最近一帧曲线坐标, 供悬停检测
 };
 
+// 流量以比特展示, 字节值×8
 function fmtRate(v) {
-  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + "MB/s";
-  if (v >= 1024) return (v / 1024).toFixed(1) + "KB/s";
-  return Math.round(v || 0) + "B/s";
+  v = (v || 0) * 8;
+  if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(2) + "Gbps";
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + "Mbps";
+  if (v >= 1024) return (v / 1024).toFixed(1) + "Kbps";
+  return Math.round(v) + "bps";
+}
+
+// 坐标轴紧凑格式, 不带/s
+function fmtAxisRate(v) {
+  return fmtRate(v).replace("/s", "");
 }
 
 function fmtSize(v) {
-  if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(2) + "GB";
-  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + "MB";
-  if (v >= 1024) return (v / 1024).toFixed(2) + "KB";
-  return Math.round(v || 0) + "B";
+  v = (v || 0) * 8;
+  if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(2) + "Gbit";
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + "Mbit";
+  if (v >= 1024) return (v / 1024).toFixed(2) + "Kbit";
+  return Math.round(v) + "bit";
 }
 
 function el(id) {
@@ -105,7 +114,7 @@ function drawChart() {
     ctx.moveTo(plot.left, y);
     ctx.lineTo(plot.right, y);
     ctx.stroke();
-    ctx.fillText(fmtRate(rate), plot.left - 10, y);
+    ctx.fillText(fmtAxisRate(rate), plot.left - 10, y);
   }
 
   // 纵向网格: 5秒刻度, 标签自适应抽稀

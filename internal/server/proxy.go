@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -91,7 +92,12 @@ func (s *Server) mitm(conn net.Conn) {
 		writeType: stats.Read,
 	}, tlsConfigWithCert(s.certs))
 	if err := tlsConn.Handshake(); err != nil {
-		log.Warn("mitm handshake failed: %v", err)
+		// EOF多为客户端预连接后弃用, 属噪音
+		if errors.Is(err, io.EOF) || strings.Contains(err.Error(), "closed") {
+			log.Debug("mitm handshake closed by client: %v", err)
+		} else {
+			log.Warn("mitm handshake failed: %v", err)
+		}
 		conn.Close()
 		return
 	}

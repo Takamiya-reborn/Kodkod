@@ -13,14 +13,16 @@ type DomainResolver struct {
 	mu        sync.Mutex
 	endpoints map[string][]net.IP
 	service   *IPAddressService
+	client    *DnsClient
 	path      string
 }
 
 // NewDomainResolver 创建域名解析器
-func NewDomainResolver(service *IPAddressService, path string) *DomainResolver {
+func NewDomainResolver(service *IPAddressService, client *DnsClient, path string) *DomainResolver {
 	return &DomainResolver{
 		endpoints: make(map[string][]net.IP),
 		service:   service,
+		client:    client,
 		path:      path,
 	}
 }
@@ -60,9 +62,10 @@ func (r *DomainResolver) Resolve(domain string, port int) []net.IP {
 	return r.service.GetAddresses(domain, port)
 }
 
-// Invalidate 清空测速缓存
+// Invalidate 清空测速与查询缓存, 强制重新解析
 func (r *DomainResolver) Invalidate() {
 	r.service.Invalidate()
+	r.client.ClearCache()
 }
 
 // persist 保存端点到磁盘

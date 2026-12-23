@@ -38,7 +38,7 @@ func NewDnsClient(fallbacks []*net.UDPAddr) *DnsClient {
 	}
 }
 
-// Resolve 多级解析, DoH优先TCP备用
+// Resolve 多级解析: DoH与TCP备用并行查询合并, 扩大候选池防单边缘黑洞
 func (c *DnsClient) Resolve(domain string, port int) []net.IP {
 	seen := make(map[string]bool)
 	result := make([]net.IP, 0)
@@ -57,21 +57,35 @@ func (c *DnsClient) Resolve(domain string, port int) []net.IP {
 	add(c.cachedLookup("doh/"+domain,
 		func() []net.IP { return c.dohQueryAll(domain) },
 		dohSuccessTTL, dohEmptyTTL))
-	if len(result) > 0 {
-		return result
-	}
 
-	// L2 TCP DNS 备用
-	for _, server := range c.fallbacks {
-		key := server.String() + "/" + domain
-		add(c.cachedLookup(key,
-			func() []net.IP {
-				ips, _ := c.lookupCore(server, domain)
-				return ips
-			},
-			tcpSuccessTTL, tcpEmptyTTL))
+	// L2 TCP DNS 备用, 与DoH结果合并而非仅兜底
+	results := make([][]net.IP, len(c.fallbacks))
+	var wg sync.WaitGroup
+	for i, server := range c.fallbacks {
+		wg.Add(1)
+		go func(idx int, server *net.UDPAddr) {
+			defer wg.Done()
+			key := server.String() + "/" + domain
+			results[idx] = c.cachedLookup(key,
+				func() []net.IP {
+					ips, _ := c.lookupCore(server, domain)
+					return ips
+				},
+				tcpSuccessTTL, tcpEmptyTTL)
+		}(i, server)
+	}
+	wg.Wait()
+	for _, ips := range results {
+		add(ips)
 	}
 	return result
+}
+
+// ClearCache 清空查询缓存, 强制重新解析
+func (c *DnsClient) ClearCache() {
+	c.mu.Lock()
+	c.lookupCache = make(map[string]*lookupEntry)
+	c.mu.Unlock()
 }
 
 // cachedLookup 缓存+并发合并, 同key只发一次
