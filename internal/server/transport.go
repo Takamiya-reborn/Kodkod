@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"net/http"
 	"sync"
@@ -30,14 +31,23 @@ func transportFor(cfg *config.DomainConfig, resolver ReverseResolver) http.Round
 // customTransport 自定义传输层
 // 支持自定义 SNI 表达式与 IP 解析
 type customTransport struct {
-	cfg      *config.DomainConfig
-	resolver ReverseResolver
-	inner    *http.Transport
+	cfg       *config.DomainConfig
+	resolver  ReverseResolver
+	inner     *http.Transport
+	deadMu    sync.Mutex
+	deadUntil map[string]time.Time // 握手/拨号失败IP的记忆,到期前直接跳过
 }
+
+// deadIPPeriod 失败IP的记忆时长
+const deadIPPeriod = 10 * time.Minute
 
 // newCustomTransport 构造传输层(内部连接池+HTTP/2)
 func newCustomTransport(cfg *config.DomainConfig, resolver ReverseResolver) *customTransport {
-	t := &customTransport{cfg: cfg, resolver: resolver}
+	t := &customTransport{
+		cfg:       cfg,
+		resolver:  resolver,
+		deadUntil: make(map[string]time.Time),
+	}
 	t.inner = &http.Transport{
 		Proxy:                 nil,
 		DialContext:           t.dialPlain,
@@ -61,6 +71,39 @@ func (t *customTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.inner.RoundTrip(req)
 }
 
+// isDead 该IP是否在失败记忆期内
+func (t *customTransport) isDead(addr net.IP) bool {
+	t.deadMu.Lock()
+	defer t.deadMu.Unlock()
+	until, ok := t.deadUntil[addr.String()]
+	return ok && time.Now().Before(until)
+}
+
+// markDead 记录失败IP,到期前连接时直接跳过
+func (t *customTransport) markDead(addr net.IP) {
+	t.deadMu.Lock()
+	defer t.deadMu.Unlock()
+	// 顺手清理过期条目,防止map增长
+	for key, until := range t.deadUntil {
+		if !time.Now().Before(until) {
+			delete(t.deadUntil, key)
+		}
+	}
+	t.deadUntil[addr.String()] = markTime()
+}
+
+// markTime 失败记忆到期时刻
+func markTime() time.Time {
+	return time.Now().Add(deadIPPeriod)
+}
+
+// revive 握手成功后清除该IP的失败记忆
+func (t *customTransport) revive(addr net.IP) {
+	t.deadMu.Lock()
+	defer t.deadMu.Unlock()
+	delete(t.deadUntil, addr.String())
+}
+
 // dialPlain 直连（非TLS方案）
 func (t *customTransport) dialPlain(ctx context.Context, network string, address string) (net.Conn, error) {
 	host, port, splitErr := net.SplitHostPort(address)
@@ -74,14 +117,23 @@ func (t *customTransport) dialPlain(ctx context.Context, network string, address
 	}
 	addresses := t.resolver.Resolve(host, portNum)
 	var lastErr error
+	deadCount := 0
 	for _, addr := range addresses {
+		if t.isDead(addr) {
+			deadCount++
+			continue
+		}
 		conn, dialErr := net.DialTimeout(network,
 			net.JoinHostPort(addr.String(), port), 10*time.Second)
 		if dialErr != nil {
 			lastErr = dialErr
+			t.markDead(addr)
 			continue
 		}
 		return conn, nil
+	}
+	if len(addresses) > 0 && deadCount == len(addresses) {
+		return nil, errors.New("all addresses marked failed: " + host)
 	}
 	if lastErr != nil {
 		return nil, lastErr
@@ -114,10 +166,16 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 	sni := t.cfg.GetSniValue(host)
 	addresses := t.resolver.Resolve(host, portNum)
 	var lastErr error
+	deadCount := 0
 	for _, addr := range addresses {
+		if t.isDead(addr) {
+			deadCount++
+			continue
+		}
 		conn, dialErr := net.DialTimeout(network, net.JoinHostPort(addr.String(), port), 10*time.Second)
 		if dialErr != nil {
 			lastErr = dialErr
+			t.markDead(addr)
 			continue
 		}
 		finalSni := config.ApplySniIPAddress(sni, addr)
@@ -133,9 +191,15 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 		if hsErr := tlsConn.HandshakeContext(ctx); hsErr != nil {
 			conn.Close()
 			lastErr = hsErr
+			t.markDead(addr)
 			continue
 		}
+		// 握手成功说明IP可用,清除可能的失败记忆
+		t.revive(addr)
 		return tlsConn, nil
+	}
+	if len(addresses) > 0 && deadCount == len(addresses) {
+		return nil, errors.New("all addresses marked failed: " + host)
 	}
 	if lastErr != nil {
 		return nil, lastErr

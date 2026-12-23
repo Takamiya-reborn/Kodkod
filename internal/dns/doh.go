@@ -2,23 +2,29 @@ package dns
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
 )
 
 // DoH端点(IP字面量免引导)
+// 多端点并行查询合并结果:同一域名在不同解析商处返回不同CDN边缘,
+// 单一来源拿到"黑洞边缘"(TCP可连但请求挂死)时无候选可用,合并后由上层逐个重试
 var dohEndpoints = []string{
 	"https://223.5.5.5/dns-query",
+	"https://1.12.12.12/dns-query",
+	"https://120.53.53.53/dns-query",
 	"https://1.1.1.1/dns-query",
 	"https://8.8.8.8/dns-query",
 }
 
-// dohQuery DoH查询
+// dohQuery DoH查询(并行所有端点,合并去重)
 func dohQuery(domain string, qtype uint16) ([]net.IP, error) {
 	// 构造 DNS wireformat 请求
 	message := new(dns.Msg)
@@ -29,15 +35,34 @@ func dohQuery(domain string, qtype uint16) ([]net.IP, error) {
 		return nil, packErr
 	}
 
-	var lastErr error
-	for _, endpoint := range dohEndpoints {
-		ips, err := dohExchange(endpoint, wire, qtype)
-		if err == nil {
-			return ips, nil
-		}
-		lastErr = err
+	results := make([][]net.IP, len(dohEndpoints))
+	var wg sync.WaitGroup
+	for i, endpoint := range dohEndpoints {
+		wg.Add(1)
+		go func(idx int, ep string) {
+			defer wg.Done()
+			if ips, err := dohExchange(ep, wire, qtype); err == nil {
+				results[idx] = ips
+			}
+		}(i, endpoint)
 	}
-	return nil, lastErr
+	wg.Wait()
+
+	merged := make([]net.IP, 0, len(dohEndpoints)*2)
+	seen := make(map[string]bool)
+	for _, ips := range results {
+		for _, ip := range ips {
+			if ip == nil || seen[ip.String()] {
+				continue
+			}
+			seen[ip.String()] = true
+			merged = append(merged, ip)
+		}
+	}
+	if len(merged) == 0 {
+		return nil, errors.New("all doh endpoints failed")
+	}
+	return merged, nil
 }
 
 // exchange 单端点
