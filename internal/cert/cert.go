@@ -142,6 +142,13 @@ func AppDataCertDir() string {
 	return filepath.Join("cert")
 }
 
+// RemoveCAFiles 清理磁盘上的CA文件(LOCALAPPDATA),尽力而为
+func RemoveCAFiles() {
+	caDir := AppDataCertDir()
+	os.Remove(filepath.Join(caDir, "kodkod.crt"))
+	os.Remove(filepath.Join(caDir, "kodkod.key"))
+}
+
 // LoadCA 从磁盘加载CA
 func LoadCA(caCertPath string, caKeyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
 	pemCert, err := os.ReadFile(caCertPath)

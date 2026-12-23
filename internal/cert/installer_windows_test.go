@@ -42,7 +42,7 @@ func TestGetHashReturnsCertificateFingerprint(t *testing.T) {
 	}
 	defer crypt32.NewProc("CertFreeCertificateContext").Call(ctxRaw)
 
-	got := getHash((*certContext)(unsafe.Pointer(ctxRaw)))
+	got := getHash(asCertContext(ctxRaw))
 	want := fingerprint(der)
 	if got != want {
 		t.Fatalf("certificate hash = %x, want %x", got, want)

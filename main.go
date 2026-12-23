@@ -46,7 +46,7 @@ func main() {
 		if err := service.LoadFrom(caDir); err != nil {
 			os.Exit(1)
 		}
-		if service.InstallCA() {
+		if err := service.InstallCA(); err == nil {
 			os.Exit(0)
 		}
 		os.Exit(1)

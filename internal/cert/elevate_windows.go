@@ -11,7 +11,8 @@ var shell32 = syscall.NewLazyDLL("shell32.dll")
 var procShellExecute = shell32.NewProc("ShellExecuteW")
 
 // ElevateInstallCert 通过UAC弹窗安装CA证书
-// exe自身以runas提权执行install-cert子命令
+// exe自身以runas提权执行install-cert子命令,子进程窗口隐藏(SW_HIDE),
+// 避免提权时闪出命令行/主窗口打断无感体验
 func ElevateInstallCert() error {
 	exePath, err := os.Executable()
 	if err != nil {
@@ -35,7 +36,7 @@ func ElevateInstallCert() error {
 		uintptr(unsafe.Pointer(exe)),
 		uintptr(unsafe.Pointer(args)),
 		0,
-		1, // SW_SHOWNORMAL
+		0, // SW_HIDE: 子进程无任何可见窗口
 	)
 	if result <= 32 {
 		return fmt.Errorf("ShellExecuteW failed with code %d", result)
