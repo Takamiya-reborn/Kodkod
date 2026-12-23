@@ -9,7 +9,7 @@ func TestEmbeddedParse(t *testing.T) {
 	if sub == nil {
 		t.Fatal("nil")
 	}
-	options, err := Load(sub, "")
+	options, err := Load(sub)
 	if err != nil {
 		t.Fatalf("load failed: %v", err)
 	}

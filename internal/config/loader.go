@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net"
-	"os"
 	"sort"
 	"strconv"
 )
@@ -95,8 +94,8 @@ func stripJSONComments(data []byte) []byte {
 	return out
 }
 
-// Load 加载配置：embedded appsettings 为默认，config.json 覆盖
-func Load(appsettings fs.FS, configPath string) (*Options, error) {
+// Load 加载配置：embedded appsettings 为默认
+func Load(appsettings fs.FS) (*Options, error) {
 	files := make([][]byte, 0)
 	if mainData, err := fs.ReadFile(appsettings, "appsettings.json"); err == nil {
 		files = append(files, mainData)
@@ -119,11 +118,6 @@ func Load(appsettings fs.FS, configPath string) (*Options, error) {
 	}
 	for _, data := range files {
 		mergeInto(options, data)
-	}
-	if configPath != "" {
-		if cfgData, err := os.ReadFile(configPath); err == nil {
-			mergeInto(options, cfgData)
-		}
 	}
 	return options, nil
 }

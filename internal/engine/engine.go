@@ -48,7 +48,7 @@ func (e *Engine) Start() error {
 	e.mu.Unlock()
 
 	log.Info("engine starting...")
-	loaded, cfgErr := config.Load(config.AppFS(), "config.json")
+	loaded, cfgErr := config.Load(config.AppFS())
 	if cfgErr != nil {
 		return cfgErr
 	}
