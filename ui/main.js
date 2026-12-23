@@ -1,7 +1,7 @@
 // Kodkod UI: 三个页签 + 定时刷新
-const MAX_POINTS = 60;
-const WINDOW_MS = 60000;
-const GRID_MS = 15000;
+const MAX_POINTS = 90;
+const WINDOW_MS = 90000;
+const GRID_MS = 5000;
 const HOVER_RADIUS = 20; // 悬停判定: 光标到曲线的垂直距离(px)
 
 const state = {
@@ -79,8 +79,11 @@ function drawChart() {
   }
 
   const now = Date.now();
-  const firstTime = now - WINDOW_MS;
-  const xForTime = (time) => plot.left + ((time - firstTime) / WINDOW_MS) * plotWidth;
+  const cutoff = now - WINDOW_MS;
+  const visible = state.samples.filter((sample) => sample.time >= cutoff);
+  // 数据不足一个窗口时以最早样本为时间原点, 曲线从左侧生长; 装满后按真实时间连续左移
+  const origin = visible.length ? Math.max(visible[0].time, cutoff) : cutoff;
+  const xForTime = (time) => plot.left + ((time - origin) / WINDOW_MS) * plotWidth;
   const yForRate = (rate) => plot.bottom - (rate / chartYMax) * plotHeight;
 
   // 量程: 向目标值缓动, 60秒内平滑
@@ -91,9 +94,9 @@ function drawChart() {
   chartYMax += (target - chartYMax) * 0.08;
 
   // 横向网格: 固定速率刻度
-  ctx.strokeStyle = "#e5e5e5";
+  ctx.strokeStyle = "#e8ebf3";
   ctx.lineWidth = 1;
-  ctx.fillStyle = "#111";
+  ctx.fillStyle = "#98a1b3";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
   for (let rate = 0; rate <= chartYMax; rate += step) {
@@ -105,20 +108,23 @@ function drawChart() {
     ctx.fillText(fmtRate(rate), plot.left - 10, y);
   }
 
-  // 纵向网格: 对齐墙钟的整15秒刻度, 随窗口连续左移
+  // 纵向网格: 对齐墙钟的整5秒刻度, 始终铺满窗口; 标签按绘图区宽度自适应抽稀(只标已过去的时刻)
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  for (let t = Math.ceil(firstTime / GRID_MS) * GRID_MS; t <= now; t += GRID_MS) {
+  const labelMs = Math.ceil((64 * WINDOW_MS) / plotWidth / GRID_MS) * GRID_MS;
+  for (let t = Math.ceil(origin / GRID_MS) * GRID_MS; t <= origin + WINDOW_MS; t += GRID_MS) {
     const x = xForTime(t);
+    if (x < plot.left - 0.5 || x > plot.right + 0.5) continue;
+    const major = t % labelMs === 0;
+    ctx.strokeStyle = major ? "#dde1ec" : "#eef0f6";
     ctx.beginPath();
     ctx.moveTo(x, plot.top);
     ctx.lineTo(x, plot.bottom);
     ctx.stroke();
-    ctx.fillText(fmtTime(t), x, plot.bottom + 8);
+    if (major && t <= now) ctx.fillText(fmtTime(t), x, plot.bottom + 8);
   }
 
   // 样本按真实时间戳定位; 末尾补一个"当前时刻"点, 曲线平滑滑到右缘
-  const visible = state.samples.filter((sample) => sample.time >= firstTime);
   const last = visible.length ? visible[visible.length - 1] : null;
   if (last && now - last.time > 200) {
     visible.push({ time: now, readRate: last.readRate, writeRate: last.writeRate });
@@ -137,8 +143,8 @@ function drawChart() {
       }
     : null;
 
-  drawSeries(ctx, points, "writeRate", plot, yForRate, "#168fff", "rgba(22,143,255,.15)");
-  drawSeries(ctx, points, "readRate", plot, yForRate, "#f04f4f", "rgba(240,79,79,.14)");
+  drawSeries(ctx, points, "writeRate", plot, yForRate, "#5b6bf0", "rgba(91,107,240,.14)");
+  drawSeries(ctx, points, "readRate", plot, yForRate, "#f0475f", "rgba(240,71,95,.12)");
 }
 
 let chartYMax = 0;
@@ -183,6 +189,20 @@ function drawSeries(ctx, points, key, plot, yForRate, color, fillColor) {
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   ctx.stroke();
+
+  // 曲线末端到右缘的淡色虚线, 暗示窗口仍在积累
+  const lastX = points[points.length - 1].x;
+  const lastY = yForRate(points[points.length - 1][key]);
+  if (lastX < plot.right - 2) {
+    ctx.globalAlpha = 0.35;
+    ctx.setLineDash([2, 4]);
+    ctx.beginPath();
+    ctx.moveTo(lastX, lastY);
+    ctx.lineTo(plot.right, lastY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
   ctx.restore();
 }
 
