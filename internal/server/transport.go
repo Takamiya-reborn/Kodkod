@@ -197,19 +197,28 @@ func (t *customTransport) raceCandidates(dial func(net.IP) (net.Conn, error), ad
 		wg.Wait()
 		close(results)
 	}()
-	first := <-results
-	if first.conn == nil {
+	// 等首个成功者, 秒败候选(如无路由的IPv6)不终结竞速
+	var win *result
+	for r := range results {
+		if r.conn != nil {
+			win = &r
+			break
+		}
+	}
+	if win == nil {
 		return nil, errNotAttempted
 	}
 	// 迟到的成功者直接关闭
 	go func() {
 		for r := range results {
-			r.conn.Close()
+			if r.conn != nil {
+				r.conn.Close()
+			}
 		}
 	}()
-	t.setLastAddr(first.addr)
-	t.revive(first.addr)
-	return first.conn, nil
+	t.setLastAddr(win.addr)
+	t.revive(win.addr)
+	return win.conn, nil
 }
 
 // dialCandidates 解析并尝试候选IP, 全失败则失效测速缓存; race为true时并发竞速
