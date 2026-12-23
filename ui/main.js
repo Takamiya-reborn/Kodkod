@@ -218,12 +218,23 @@ function setupTabs() {
 
 window.addEventListener("load", function () {
   setupTabs();
+  setupRemoveCert();
   const firstTab = document.querySelector(".tab");
   if (firstTab) firstTab.click();
   setInterval(refreshStats, 1000);
   setInterval(refreshLogs, 1000);
   window.addEventListener("resize", drawChart);
 });
+
+// 删除证书: 确认后清除信任并退出
+function setupRemoveCert() {
+  el("remove-cert").addEventListener("click", function () {
+    if (!confirm("将删除 Kodkod CA 证书并退出程序,是否继续?")) return;
+    window.go.ui.App.RemoveCertificate().catch(function (err) {
+      console.error("Failed to remove certificate:", err);
+    });
+  });
+}
 
 // 重新打开页面时显示窗口（可用托盘或快捷方式重新唤起）
 function exitApp() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 
+	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/engine"
 	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -53,6 +54,18 @@ func (a *App) GetLogs() []map[string]interface{} {
 
 // ExitApp 退出程序
 func (a *App) ExitApp() {
+	if a.ctx != nil {
+		RequestQuit(a.ctx)
+	}
+}
+
+// RemoveCertificate 删除CA证书并清理退出
+// 信任清理: CurrentUser经注册表静默删除,LocalMachine尽力而为(未提权时留由uninstall清理);
+// 同时清理磁盘CA文件并恢复系统代理,然后退出程序(证书已删,MITM不再可用)
+func (a *App) RemoveCertificate() {
+	cert.RemoveCA("Kodkod")
+	cert.RemoveCAFiles()
+	engine.Default().Stop()
 	if a.ctx != nil {
 		RequestQuit(a.ctx)
 	}

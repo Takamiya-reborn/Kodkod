@@ -28,12 +28,16 @@
     .legend-item strong { font-weight: 400; }
     .legend-line { width: 16px; height: 2px; background: #168fff; }
     .legend-line.down { background: #f04f4f; }
+    .tabs { position: relative; }
+    .remove-cert { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); border: none; background: none; color: #999; font-size: 13px; cursor: pointer; padding: 4px 6px; }
+    .remove-cert:hover { color: #d94a4a; }
   </style>
 </head>
 <body>
   <div class="tabs">
     <div class="tab" data-tab="flow">流量</div>
     <div class="tab" data-tab="logs">日志</div>
+    <button id="remove-cert" class="remove-cert" title="删除CA证书并退出程序">删除证书</button>
   </div>
 
   <div class="page" id="page-flow">
