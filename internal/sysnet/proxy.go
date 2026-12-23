@@ -3,6 +3,8 @@ package sysnet
 import (
 	"fmt"
 	"syscall"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 const savedEnableKey = "ProxyEnableSaved"
@@ -13,12 +15,58 @@ const savedOverrideKey = "ProxyOverrideSaved"
 const registryPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 
 
+// getProxyEnable 读取ProxyEnable, 兼容REG_SZ和REG_DWORD两种类型
+// (Windows原生写DWORD, kodkod写SZ, 其他代理软件两种都可能写)
+func getProxyEnable() string {
+	if v := getRegistryValue(registryPath, "ProxyEnable"); v != "" {
+		return v
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, registryPath, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer key.Close()
+	v, _, err := key.GetIntegerValue("ProxyEnable")
+	if err != nil {
+		return ""
+	}
+	if v == 0 {
+		return "0"
+	}
+	return "1"
+}
+
+// clearSaved 删除持久化的原值键
+func clearSaved() {
+	key, err := registry.OpenKey(registry.CURRENT_USER, registryPath, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer key.Close()
+	// 值不存在时的报错可忽略
+	key.DeleteValue(savedEnableKey)
+	key.DeleteValue(savedServerKey)
+	key.DeleteValue(savedOverrideKey)
+}
+
 // TakeOver 启用系统代理并保存原值
 // 返回是否有原代理生效（例如 Clash）
 func TakeOver(port int) bool {
-	originalEnable := getRegistryValue(registryPath, "ProxyEnable")
+	selfAddr := fmt.Sprintf("127.0.0.1:%d", port)
+	originalEnable := getProxyEnable()
 	originalServer := getRegistryValue(registryPath, "ProxyServer")
 	originalOverride := getRegistryValue(registryPath, "ProxyOverride")
+
+	// 上次运行未正常恢复(崩溃/被杀/断电): 当前代理就是kodkod自己的残留,
+	// 真实原值已丢失 → 不再把残留存为"原值", 按原本无代理自愈
+	staleSaved := getRegistryValue(registryPath, savedServerKey) != ""
+	if staleSaved || originalServer == selfAddr {
+		clearSaved()
+		setRegistryValue(registryPath, "ProxyEnable", "1")
+		setRegistryValue(registryPath, "ProxyServer", selfAddr)
+		refresh()
+		return false
+	}
 
 	// 保存原值到注册表（新进程Restore可读）
 	if originalEnable != "" && originalEnable != "0" || originalServer != "" {
@@ -29,7 +77,7 @@ func TakeOver(port int) bool {
 
 	// 设置系统代理
 	setRegistryValue(registryPath, "ProxyEnable", "1")
-	setRegistryValue(registryPath, "ProxyServer", fmt.Sprintf("127.0.0.1:%d", port))
+	setRegistryValue(registryPath, "ProxyServer", selfAddr)
 	if originalOverride != "" {
 		setRegistryValue(registryPath, "ProxyOverride", originalOverride)
 	}
@@ -68,8 +116,6 @@ func Restore() {
 		setRegistryValue(registryPath, "ProxyEnable", "0")
 	}
 	// 清理持久键
-	setRegistryValue(registryPath, savedEnableKey, "")
-	setRegistryValue(registryPath, savedServerKey, "")
-	setRegistryValue(registryPath, savedOverrideKey, "")
+	clearSaved()
 	refresh()
 }
