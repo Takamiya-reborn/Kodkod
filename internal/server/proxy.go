@@ -24,7 +24,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		entry, ok := s.cfg.TryGetDomainConfig(hostname(r.Host))
 		if !ok {
 			// 未配置域名按默认规则转发(原版行为)
-			s.forward(w, r, &config.DomainConfig{TLSSni: true})
+			s.forward(w, r, defaultForwardConfig)
 			return
 		}
 		s.forward(w, r, entry.Config)
@@ -54,15 +54,15 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
-	rw.Flush()
 
 	host := r.URL.Host
 	if !s.cfg.IsMatch(hostname(host)) {
-		// 直连隧道（保持原始host）
+		// 直连隧道:先拨号再应答,失败可回502
 		s.directTunnel(conn, host)
 		return
 	}
+	rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+	rw.Flush()
 	// MITM
 	s.mitm(conn)
 }
@@ -71,6 +71,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 func (s *Server) directTunnel(conn net.Conn, host string) {
 	upstream, err := net.Dial("tcp", host)
 	if err != nil {
+		conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
 		conn.Close()
 		return
 	}
@@ -95,11 +96,10 @@ func (s *Server) mitm(conn net.Conn) {
 		return
 	}
 	// HTTP处理器(复用ServeHTTP的非CONNECT分支)
-	mitmServer := *s
-	mitmServer.stats = nil
-	server := &http.Server{ErrorLog: fileErrorLogger, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// forwardTLS内部不经过stats(tracker为nil),避免TLS层重复计数
+	server := &http.Server{ErrorLog: httpErrorLogger, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 触发reverse proxy转发
-		mitmServer.forwardTLS(w, r)
+		s.forwardTLS(w, r)
 	})}
 	server.Serve(&singleConnListener{conn: tlsConn})
 }

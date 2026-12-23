@@ -41,7 +41,7 @@ func (s *Server) listen(port int) {
 		return
 	}
 	log.Info("proxy listening on 127.0.0.1:%d", port)
-	httpServer := &http.Server{ErrorLog: fileErrorLogger, Handler: s}
+	httpServer := &http.Server{ErrorLog: httpErrorLogger, Handler: s}
 	httpServer.Serve(ln)
 }
 

@@ -31,6 +31,9 @@ func NewTlsServer(cfg *config.Config, certs *cert.Service, resolver ReverseResol
 	return &Server{cfg: cfg, certs: certs, resolver: resolver}
 }
 
+// defaultForwardConfig 默认转发规则(共享指针,保证transport缓存命中)
+var defaultForwardConfig = &config.DomainConfig{TLSSni: true}
+
 // forward 转发请求
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, cfg *config.DomainConfig) {
 	s.forwardWithTracker(w, r, cfg, s.stats)
@@ -38,7 +41,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, cfg *config.Dom
 
 func (s *Server) forwardWithTracker(w http.ResponseWriter, r *http.Request, cfg *config.DomainConfig, tracker *stats.Stats) {
 	if cfg == nil {
-		cfg = &config.DomainConfig{TLSSni: true}
+		cfg = defaultForwardConfig
 	}
 	// 配置了自定义响应则直接响应
 	if cfg.Response != nil {
@@ -46,21 +49,43 @@ func (s *Server) forwardWithTracker(w http.ResponseWriter, r *http.Request, cfg 
 		w.Write([]byte(cfg.Response.ContentValue))
 		return
 	}
+	tw := &trackedWriter{ResponseWriter: w}
 	proxy := &httputil.ReverseProxy{
+		Rewrite:       s.rewriteFn(cfg),
+		FlushInterval: -1, // 流式响应实时透传(git clone等)
+		Transport:     flowTransport{transport: transportFor(cfg, s.resolver), tracker: tracker},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Error("forward error: %v", err)
+			// 未写出响应时回502,避免客户端连接重置
+			if t, ok := w.(*trackedWriter); ok && !t.wrote {
+				http.Error(t.ResponseWriter, "bad gateway", http.StatusBadGateway)
+			}
 		},
-		Rewrite: s.rewriteFn(cfg),
 	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
+	proxy.ServeHTTP(tw, r)
+}
+
+// trackedWriter 记录响应是否已写出(错误时决定能否回502)
+type trackedWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (w *trackedWriter) WriteHeader(code int) {
+	w.wrote = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *trackedWriter) Write(p []byte) (int, error) {
+	w.wrote = true
+	return w.ResponseWriter.Write(p)
+}
+
+// Flush 透传刷新(ReverseProxy流式响应依赖http.Flusher)
+func (w *trackedWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
 	}
-	target := resolveDestination(scheme, r.Host, cfg.Destination, r.URL.Path, r.URL.RawQuery)
-	transport := s.transport(cfg, scheme)
-	proxy.Transport = flowTransport{transport: transport, tracker: tracker}
-	proxy.ServeHTTP(w, r)
-	_ = target
 }
 
 // rewriteFn 生成请求重写函数
@@ -108,11 +133,7 @@ func resolveDestination(scheme string, host string, destination string, path str
 }
 
 // transport 生成自定义传输层（带SNI和IP解析）
+// 同一配置共享transport,复用连接池与HTTP/2
 func (s *Server) transport(cfg *config.DomainConfig, scheme string) http.RoundTripper {
-	return &customTransport{
-		cfg:      cfg,
-		scheme:   scheme,
-		certs:    s.certs,
-		resolver: s.resolver,
-	}
+	return transportFor(cfg, s.resolver)
 }

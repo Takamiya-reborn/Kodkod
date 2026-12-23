@@ -1,37 +1,64 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"net"
-	"context"
 	"net/http"
+	"sync"
 	"time"
 
-	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/config"
+	"golang.org/x/net/http2"
 )
+
+// transportCache 传输层缓存(按域名配置复用)
+// 同一配置共享transport:连接池复用+HTTP/2多路复用,避免每请求重新握手
+var transportCache sync.Map // *config.DomainConfig -> http.RoundTripper
+
+// transportFor 获取指定域名配置的传输层
+func transportFor(cfg *config.DomainConfig, resolver ReverseResolver) http.RoundTripper {
+	if v, ok := transportCache.Load(cfg); ok {
+		return v.(http.RoundTripper)
+	}
+	t := newCustomTransport(cfg, resolver)
+	actual, _ := transportCache.LoadOrStore(cfg, t)
+	return actual.(http.RoundTripper)
+}
 
 // customTransport 自定义传输层
 // 支持自定义 SNI 表达式与 IP 解析
 type customTransport struct {
 	cfg      *config.DomainConfig
-	scheme   string
-	certs    *cert.Service
 	resolver ReverseResolver
+	inner    *http.Transport
+}
+
+// newCustomTransport 构造传输层(内部连接池+HTTP/2)
+func newCustomTransport(cfg *config.DomainConfig, resolver ReverseResolver) *customTransport {
+	t := &customTransport{cfg: cfg, resolver: resolver}
+	t.inner = &http.Transport{
+		Proxy:                 nil,
+		DialContext:           t.dialPlain,
+		DialTLSContext:        t.dialTLSContext,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+	// 自定义DialTLS时需显式挂载HTTP/2
+	if h2, err := http2.ConfigureTransports(t.inner); err == nil {
+		h2.ReadIdleTimeout = 30 * time.Second
+		h2.PingTimeout = 15 * time.Second
+	}
+	return t
 }
 
 // RoundTrip 实现传输接口
 func (t *customTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	transport := &http.Transport{
-		MaxIdleConns:        100,
-		IdleConnTimeout:     90 * time.Second,
-		TLSHandshakeTimeout: 10 * time.Second,
-		Proxy:               nil,
-	}
-	transport.DialTLSContext = t.dialTLSContext
-	transport.DialContext = t.dialPlain
-	return transport.RoundTrip(req)
+	return t.inner.RoundTrip(req)
 }
 
 // dialPlain 直连（非TLS方案）
@@ -95,10 +122,12 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 		}
 		finalSni := config.ApplySniIPAddress(sni, addr)
 		tlsConn := tls.Client(conn, &tls.Config{
-			ServerName:         finalSni,
+			ServerName: finalSni,
+			NextProtos: []string{"h2", "http/1.1"},
+			// 关闭内置验证后由verifyPeer手动校验证书链
 			InsecureSkipVerify: true,
 			VerifyPeerCertificate: func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
-				return verifyPeer(rawCerts, host, cfgIgnore(t.cfg), finalSni)
+				return verifyPeer(rawCerts, host, t.cfg.TLSIgnoreNameMismatch)
 			},
 		})
 		if hsErr := tlsConn.HandshakeContext(ctx); hsErr != nil {
@@ -114,14 +143,10 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 	return net.Dial(network, address)
 }
 
-// cfgIgnore 获取是否忽略证书域不匹配
-func cfgIgnore(cfg *config.DomainConfig) bool {
-	return cfg.TLSIgnoreNameMismatch
-}
-
 // verifyPeer 证书验证回调
-// 忽略可选的域名不匹配，但仍然校验证书链
-func verifyPeer(rawCerts [][]byte, targetHost string, ignoreMismatch bool, sni string) error {
+// InsecureSkipVerify 关闭内置验证后手动校验:证书链(系统根)+域名匹配
+// ignoreMismatch 仅放宽域名匹配,链验证仍然生效
+func verifyPeer(rawCerts [][]byte, targetHost string, ignoreMismatch bool) error {
 	if len(rawCerts) == 0 {
 		return nil
 	}
@@ -129,29 +154,29 @@ func verifyPeer(rawCerts [][]byte, targetHost string, ignoreMismatch bool, sni s
 	if parseErr != nil {
 		return parseErr
 	}
-	// 域名匹配
-	if !leafVerifyHostname(leaf, targetHost) && !ignoreMismatch {
-		return x509.HostnameError{Certificate: leaf, Host: targetHost}
+	roots, poolErr := x509.SystemCertPool()
+	if poolErr != nil {
+		return poolErr
 	}
-		return nil
-}
-
-// leafVerifyHostname 验证证书是否匹配域名
-func leafVerifyHostname(leaf *x509.Certificate, host string) bool {
-	return leaf.VerifyHostname(host) == nil
-}
-
-// fmtErrNameMismatch 错误构造
-func fmtErrNameMismatch() error {
-	return &sslErr{Name: "name mismatch"}
-}
-
-// sslErr SSL 相关错误
-type sslErr struct {
-	Name string
-}
-
-// Error 实现错误接口
-func (e *sslErr) Error() string {
-	return e.Name
+	intermediates := x509.NewCertPool()
+	for _, der := range rawCerts[1:] {
+		if c, perr := x509.ParseCertificate(der); perr == nil {
+			intermediates.AddCert(c)
+		}
+	}
+	opts := x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+	}
+	if !ignoreMismatch {
+		opts.DNSName = targetHost
+	}
+	if _, err := leaf.Verify(opts); err != nil {
+		// 链有效但仅域名校验失败时,按配置决定是否忽略
+		if _, isHostname := err.(x509.HostnameError); isHostname && ignoreMismatch {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
