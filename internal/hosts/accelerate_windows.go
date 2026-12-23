@@ -8,7 +8,7 @@ import (
 	"unsafe"
 )
 
-// 接管块持久化: 落盘保留, 启动一致免提权, 仅手动清理
+// 接管块零残留: 退出时清理(Engine.Stop), 启动时块不存在或与目标不一致则提权重写
 
 // RunChild 接管子进程: 写hosts+刷新DNS
 func RunChild(domains []string) error {
@@ -76,7 +76,12 @@ func shellExecuteRunas(args string) error {
 	return nil
 }
 
-// FlushDns 刷新DNS缓存
+// FlushDns 刷新DNS缓存, CREATE_NO_WINDOW防闪黑框
 func FlushDns() {
-	exec.Command("ipconfig", "/flushdns").Run()
+	cmd := exec.Command("ipconfig", "/flushdns")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
+	cmd.Run()
 }

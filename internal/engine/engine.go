@@ -175,7 +175,35 @@ func (e *Engine) Stop() {
 		sysnet.RestoreGitProxy()
 		e.gitProxied = false
 	}
+	// hosts接管块退出清理: 零残留, 不再落盘保留(落盘保留会毒化UU和Steam)
+	cleanupHostsBlock()
 	e.running = false
+}
+
+// cleanupHostsBlock 清理hosts接管块: 先直清(本进程提权时免UAC), 失败则提权子进程清
+func cleanupHostsBlock() {
+	if !hosts.HasBlock() {
+		return
+	}
+	// 直接清理: 本进程有管理员权限时免弹UAC
+	if err := hosts.Remove(); err == nil && !hosts.HasBlock() {
+		hosts.FlushDns()
+		log.Info("hosts takeover block removed on exit")
+		return
+	}
+	if err := hosts.ElevateRemove(); err != nil {
+		log.Warn("hosts cleanup skipped on exit: %v", err)
+		return
+	}
+	// 轮询等UAC子进程清理完成
+	for i := 0; i < 10; i++ {
+		time.Sleep(300 * time.Millisecond)
+		if !hosts.HasBlock() {
+			log.Info("hosts takeover block removed on exit")
+			return
+		}
+	}
+	log.Warn("hosts cleanup not confirmed on exit: UAC未确认, 可在设置页手动清理")
 }
 
 // StatsSummary 统计

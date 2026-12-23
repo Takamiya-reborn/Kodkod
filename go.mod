@@ -6,7 +6,7 @@ require (
 	github.com/energye/systray v1.0.3
 	github.com/miekg/dns v1.1.74
 	github.com/wailsapp/wails/v2 v2.10.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.51.0
 )
 

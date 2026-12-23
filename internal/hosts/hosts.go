@@ -35,12 +35,13 @@ func Block(domains []string) string {
 }
 
 // IsApplied 接管块是否与目标一致(一致免提权)
+// 按生效条目比对, 容忍第三方工具混入的注释行(如UU的#uu_acc停用条目)
 func IsApplied(domains []string) bool {
 	data, err := os.ReadFile(Path())
 	if err != nil {
 		return false
 	}
-	return normalizeBlock(extractBlock(string(data))) == Block(domains)
+	return sameDomains(blockDomains(extractBlock(string(data))), domains)
 }
 
 // HasBlock 是否存在接管块
@@ -60,7 +61,7 @@ func Apply(domains []string) error {
 		return err
 	}
 	content := string(data)
-	if normalizeBlock(extractBlock(content)) == Block(domains) {
+	if sameDomains(blockDomains(extractBlock(content)), domains) {
 		return nil
 	}
 	out := stripBlock(content)
@@ -107,12 +108,42 @@ func extractBlock(content string) string {
 	return content[start : end+len(endMarker)+1]
 }
 
-// normalizeBlock 归一化, 兼容CRLF
-func normalizeBlock(block string) string {
-	return strings.ReplaceAll(block, "\r", "")
+// blockDomains 提取块内生效条目(非注释的127.0.0.1行)
+func blockDomains(block string) []string {
+	var domains []string
+	for _, line := range strings.Split(block, "\n") {
+		trimmed := strings.TrimSpace(strings.ReplaceAll(line, "\r", ""))
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) == 2 && fields[0] == "127.0.0.1" {
+			domains = append(domains, fields[1])
+		}
+	}
+	return domains
+}
+
+// sameDomains 条目列表是否一致(顺序无关)
+func sameDomains(a []string, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]int, len(a))
+	for _, d := range a {
+		seen[d]++
+	}
+	for _, d := range b {
+		seen[d]--
+		if seen[d] < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // stripBlock 移除接管块, 保留其余
+// 块内第三方注释行(如UU的#uu_acc停用条目)不吞, 只清本工具写入的生效条目
 func stripBlock(content string) string {
 	var out []string
 	inBlock := false
@@ -126,9 +157,10 @@ func stripBlock(content string) string {
 			inBlock = false
 			continue
 		}
-		if !inBlock {
-			out = append(out, line)
+		if inBlock && !strings.HasPrefix(trimmed, "#") {
+			continue
 		}
+		out = append(out, line)
 	}
 	return strings.Join(out, "\n")
 }

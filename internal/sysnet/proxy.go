@@ -35,6 +35,16 @@ func getProxyEnable() string {
 	return "1"
 }
 
+// deleteRegistryValue 删除单个注册表值, 不存在时静默
+func deleteRegistryValue(path string, name string) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer key.Close()
+	key.DeleteValue(name) // 值不存在报错可忽略
+}
+
 // clearSaved 删除持久化的原值键
 func clearSaved() {
 	key, err := registry.OpenKey(registry.CURRENT_USER, registryPath, registry.SET_VALUE)
@@ -108,8 +118,10 @@ func Restore() {
 			setRegistryValue(registryPath, "ProxyOverride", savedOverride)
 		}
 	} else {
-		// 原本无代理, 直接关闭
+		// 原本无代理: 直接关闭并删除残留的ProxyServer,
+		// 否则死端口值留在注册表, Steam等直接读ProxyServer的进程仍会去连
 		setRegistryValue(registryPath, "ProxyEnable", "0")
+		deleteRegistryValue(registryPath, "ProxyServer")
 	}
 	clearSaved()
 	refresh()
