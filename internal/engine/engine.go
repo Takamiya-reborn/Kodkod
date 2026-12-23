@@ -20,7 +20,7 @@ import (
 type Engine struct {
 	mu          sync.Mutex
 	running     bool
-	tookOver    bool // 已接管系统代理(panic路径Stop时据此决定是否恢复)
+	tookOver    bool // 已接管系统代理
 	gitProxied  bool // 已接管git代理
 	cfg         *config.Config
 	resolver    *dns.DomainResolver
@@ -68,9 +68,9 @@ func (e *Engine) Start() error {
 	e.resolver = dns.NewDomainResolver(ipService, "")
 	go runTestSpeed(e.resolver)
 
-	// 证书: 未信任时先试免提权安装(CurrentUser Root),不干净再弹UAC清理
+	// 证书: 先免提权安装, 残留再弹UAC
 	certService := &cert.Service{}
-	// CRL分发点指向本机代理端口, 须在任何证书颁发前设置
+	// CRL端口须在颁发证书前设置
 	certService.SetCRLPort(e.cfg.HTTPProxyPort)
 	e.certs = certService
 	if err := certService.Start(); err != nil {
@@ -85,7 +85,7 @@ func (e *Engine) Start() error {
 		if certService.IsInstalled() {
 			log.Info("ca installed")
 		} else {
-			// 本机存储仍有同名旧CA等残留,需提权安装清理
+			// 同名旧CA残留, 需提权清理
 			log.Info("requesting CA install (UAC)")
 			if err := elevateInstallCert(); err != nil {
 				log.Warn("CA install request failed: %v", err)
@@ -106,14 +106,12 @@ func (e *Engine) Start() error {
 	e.servers = server.Start(e.cfg.HTTPProxyPort, e.cfg, certService, e.resolver, &e.statsInst)
 	e.running = true
 
-	// 客户端接管: hosts重定向+443直连TLS, 覆盖不读系统代理的客户端流量
+	// 客户端接管: hosts+443直连TLS
 	go e.ensureClientTakeover()
 	return nil
 }
 
-// ensureClientTakeover 接管客户端流量
-// 先443监听成功再写hosts; 接管块持久落盘(同CA证书策略, 不随退出清理),
-// 块内容不变时启动免提权, 清理走设置页手动入口或uninstall
+// ensureClientTakeover 接管客户端流量: 先443监听再写hosts, 块持久落盘
 func (e *Engine) ensureClientTakeover() {
 	domains := e.cfg.ClientHostsDomains()
 	if len(domains) == 0 {
@@ -134,7 +132,7 @@ func (e *Engine) ensureClientTakeover() {
 		log.Warn("client takeover skipped: %v", err)
 		return
 	}
-	// 等子进程确认写入完成(覆盖UAC确认耗时)
+	// 轮询等UAC写入完成
 	for i := 0; i < 60; i++ {
 		time.Sleep(500 * time.Millisecond)
 		if hosts.IsApplied(domains) {
@@ -145,7 +143,7 @@ func (e *Engine) ensureClientTakeover() {
 	log.Warn("client takeover not confirmed: UAC未确认或hosts写入失败, 仅代理模式生效")
 }
 
-// waitCAInstalled 后台等待UAC安装完成并报告结果
+// waitCAInstalled 后台等UAC安装完成
 func waitCAInstalled(certService *cert.Service) {
 	for i := 0; i < 60; i++ {
 		time.Sleep(500 * time.Millisecond)
@@ -165,10 +163,7 @@ func runTestSpeed(resolver *dns.DomainResolver) {
 	}
 }
 
-// Stop 停止并恢复系统设置
-// CA保持信任不删除: CA持久化在LOCALAPPDATA,装一次即可,
-// 退出弹"根证书存储"删除确认框违背无感设计,仅uninstall子命令清理证书
-// 按接管标记恢复, Start中途panic(已接管但running未置位)也能正确恢复
+// Stop 停止并恢复系统设置, CA保持信任不删除
 func (e *Engine) Stop() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -197,7 +192,7 @@ type SettingsInfo struct {
 	CATrusted    bool
 }
 
-// SaveCA 把当前CA写回磁盘(手动重装前调用, 供提权子进程加载)
+// SaveCA 把CA写回磁盘, 供提权子进程加载
 func (e *Engine) SaveCA() bool {
 	e.mu.Lock()
 	certService := e.certs
@@ -208,7 +203,7 @@ func (e *Engine) SaveCA() bool {
 	return certService.SaveToDisk() == nil
 }
 
-// IsCATrusted 查询当前CA信任状态(删除确认轮询用)
+// IsCATrusted 查询CA信任状态
 func (e *Engine) IsCATrusted() bool {
 	e.mu.Lock()
 	certService := e.certs
@@ -219,8 +214,7 @@ func (e *Engine) IsCATrusted() bool {
 	return certService.IsInstalled()
 }
 
-// ReinstallCA 手动重装CA(免提权装CurrentUser, 提权装LocalMachine由子命令负责)
-// 返回安装后是否已受信任
+// ReinstallCA 手动重装CA, 返回是否已受信任
 func (e *Engine) ReinstallCA() bool {
 	e.mu.Lock()
 	certService := e.certs
@@ -234,7 +228,7 @@ func (e *Engine) ReinstallCA() bool {
 	return certService.IsInstalled()
 }
 
-// GetSettingsInfo 获取设置页信息(只读, 供UI展示)
+// GetSettingsInfo 获取设置页信息
 func (e *Engine) GetSettingsInfo() SettingsInfo {
 	e.mu.Lock()
 	defer e.mu.Unlock()

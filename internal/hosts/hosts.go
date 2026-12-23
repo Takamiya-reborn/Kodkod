@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// 接管块标记(仅操作标记之间的内容, 不碰用户自己的hosts条目)
+// 接管块标记, 只动标记间内容
 const (
 	beginMarker = "# >>> Kodkod accelerator (auto) >>>"
 	endMarker   = "# <<< Kodkod accelerator (auto) <<<"
@@ -34,8 +34,7 @@ func Block(domains []string) string {
 	return sb.String()
 }
 
-// IsApplied hosts里的接管块是否与目标一致
-// 一致时可免提权重写, 避免每次启动都弹UAC
+// IsApplied 接管块是否与目标一致(一致免提权)
 func IsApplied(domains []string) bool {
 	data, err := os.ReadFile(Path())
 	if err != nil {
@@ -44,7 +43,7 @@ func IsApplied(domains []string) bool {
 	return normalizeBlock(extractBlock(string(data))) == Block(domains)
 }
 
-// HasBlock hosts中是否存在接管块(清理确认用)
+// HasBlock 是否存在接管块
 func HasBlock() bool {
 	data, err := os.ReadFile(Path())
 	if err != nil {
@@ -53,8 +52,7 @@ func HasBlock() bool {
 	return strings.Contains(string(data), beginMarker)
 }
 
-// Apply 把接管块写入hosts(幂等)
-// 已有块先剥离, 换成新块追加到末尾; 内容一致则不动文件
+// Apply 写入接管块(幂等, 一致则不动)
 func Apply(domains []string) error {
 	path := Path()
 	data, err := os.ReadFile(path)
@@ -77,7 +75,7 @@ func Apply(domains []string) error {
 	return os.WriteFile(path, []byte(out), mode)
 }
 
-// Remove 清除接管块(无块时不改动文件)
+// Remove 清除接管块
 func Remove() error {
 	path := Path()
 	data, err := os.ReadFile(path)
@@ -96,7 +94,7 @@ func Remove() error {
 	return os.WriteFile(path, []byte(out), mode)
 }
 
-// extractBlock 提取完整接管块(含标记), 无块返回空
+// extractBlock 提取接管块, 无块返回空
 func extractBlock(content string) string {
 	start := strings.Index(content, beginMarker)
 	if start < 0 {
@@ -109,12 +107,12 @@ func extractBlock(content string) string {
 	return content[start : end+len(endMarker)+1]
 }
 
-// normalizeBlock 归一化接管块文本, 兼容hosts的CRLF换行
+// normalizeBlock 归一化, 兼容CRLF
 func normalizeBlock(block string) string {
 	return strings.ReplaceAll(block, "\r", "")
 }
 
-// stripBlock 移除接管块(含标记), 保留其余内容
+// stripBlock 移除接管块, 保留其余
 func stripBlock(content string) string {
 	var out []string
 	inBlock := false

@@ -16,8 +16,7 @@ import (
 	"golang.org/x/net/http2"
 )
 
-// transportCache 传输层缓存(按域名配置复用)
-// 同一配置共享transport:连接池复用+HTTP/2多路复用,避免每请求重新握手
+// transportCache 传输层缓存, 复用连接池与HTTP/2
 var transportCache sync.Map // *config.DomainConfig -> http.RoundTripper
 
 // transportFor 获取指定域名配置的传输层
@@ -30,20 +29,19 @@ func transportFor(cfg *config.DomainConfig, resolver ReverseResolver) http.Round
 	return actual.(http.RoundTripper)
 }
 
-// customTransport 自定义传输层
-// 支持自定义 SNI 表达式与 IP 解析
+// customTransport 自定义传输层, 支持SNI与IP解析
 type customTransport struct {
 	cfg       *config.DomainConfig
 	resolver  ReverseResolver
 	inner     *http.Transport
 	deadMu    sync.Mutex
-	deadUntil map[string]time.Time // 握手/拨号失败IP的记忆,到期前直接跳过
+	deadUntil map[string]time.Time // 失败IP记忆, 到期前跳过
 }
 
 // deadIPPeriod 失败IP的记忆时长
 const deadIPPeriod = 3 * time.Minute
 
-// errNotAttempted 所有候选均被失败记忆跳过, 未实际发起连接
+// errNotAttempted 候选全被跳过, 未实际连接
 var errNotAttempted = errors.New("no candidate attempted")
 
 // newCustomTransport 构造传输层(内部连接池+HTTP/2)
@@ -84,11 +82,11 @@ func (t *customTransport) isDead(addr net.IP) bool {
 	return ok && time.Now().Before(until)
 }
 
-// markDead 记录失败IP,到期前连接时直接跳过
+// markDead 记录失败IP
 func (t *customTransport) markDead(addr net.IP) {
 	t.deadMu.Lock()
 	defer t.deadMu.Unlock()
-	// 顺手清理过期条目,防止map增长
+	// 清理过期条目
 	for key, until := range t.deadUntil {
 		if !time.Now().Before(until) {
 			delete(t.deadUntil, key)
@@ -102,14 +100,14 @@ func markTime() time.Time {
 	return time.Now().Add(deadIPPeriod)
 }
 
-// revive 握手成功后清除该IP的失败记忆
+// revive 清除失败记忆
 func (t *customTransport) revive(addr net.IP) {
 	t.deadMu.Lock()
 	defer t.deadMu.Unlock()
 	delete(t.deadUntil, addr.String())
 }
 
-// clearDead 清除指定IP的失败记忆(全部候选被记忆时, 视为记忆可能过时)
+// clearDead 清除候选IP失败记忆
 func (t *customTransport) clearDead(addresses []net.IP) {
 	t.deadMu.Lock()
 	defer t.deadMu.Unlock()
@@ -118,15 +116,14 @@ func (t *customTransport) clearDead(addresses []net.IP) {
 	}
 }
 
-// invalidateResolver 失效解析测速缓存, 下次解析重新探测(候选全部失败时调用)
+// invalidateResolver 失效测速缓存
 func (t *customTransport) invalidateResolver() {
 	if inv, ok := t.resolver.(interface{ Invalidate() }); ok {
 		inv.Invalidate()
 	}
 }
 
-// tryCandidates 逐个尝试候选IP, 返回连接或最后的错误
-// 全部被失败记忆跳过时返回 errNotAttempted
+// tryCandidates 逐个尝试候选IP, 全跳过返回errNotAttempted
 func (t *customTransport) tryCandidates(dial func(net.IP) (net.Conn, error), addresses []net.IP) (net.Conn, error) {
 	var lastErr error
 	attempted := false
@@ -149,11 +146,9 @@ func (t *customTransport) tryCandidates(dial func(net.IP) (net.Conn, error), add
 	return nil, lastErr
 }
 
-// dialCandidates 解析并尝试全部候选IP
-// 失败记忆可能过时: 全部候选被记忆时清除记忆重试一轮, 避免长时间确定性故障
-// 候选全部失败则失效测速缓存, 下次解析重新探测; 解析为空退回系统解析
+// dialCandidates 解析并尝试候选IP, 全失败则失效测速缓存
 func (t *customTransport) dialCandidates(host string, port string, portNum int, dial func(net.IP) (net.Conn, error), fallback func() (net.Conn, error)) (net.Conn, error) {
-	// 浏览器探测域名(.invalid保留TLD)不可能真实解析, 直接拒绝, 免得白跑DNS还刷错误日志
+	// .invalid探测域名直接拒绝
 	if strings.HasSuffix(strings.ToLower(host), ".invalid") {
 		return nil, fmt.Errorf("probe host rejected: %s", host)
 	}
@@ -179,10 +174,7 @@ func (t *customTransport) dialCandidates(host string, port string, portNum int, 
 	return nil, err
 }
 
-// dialReal 系统解析直连(兜底路径)
-// 域名目标必须排除loopback: hosts接管会把接管域名解析到127.0.0.1,
-// 兜底若照单全收会连回自身形成回环(此前store稳定502的元凶)
-// IP字面量目标直接尊重(候选层已过滤回环, 到这里的是显式指定如测试/直连IP)
+// dialReal 系统解析兜底直连, 排除loopback防回环
 func (t *customTransport) dialReal(network string, host string, port string, wrap func(net.Conn) (net.Conn, error)) (net.Conn, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		conn, dialErr := net.DialTimeout(network, net.JoinHostPort(host, port), 10*time.Second)
@@ -213,7 +205,7 @@ func (t *customTransport) dialReal(network string, host string, port string, wra
 	return nil, fmt.Errorf("no usable address for %s", host)
 }
 
-// wrapReal 兜底连接的后处理(TLS握手包装)
+// wrapReal 兜底连接TLS包装
 func (t *customTransport) wrapReal(conn net.Conn, wrap func(net.Conn) (net.Conn, error)) (net.Conn, error) {
 	if wrap == nil {
 		return conn, nil
@@ -289,13 +281,12 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 				conn.Close()
 				return nil, hsErr
 			}
-			// 握手成功说明IP可用,清除可能的失败记忆
+			// 握手成功清除失败记忆
 			t.revive(addr)
 			return tlsConn, nil
 		},
 		func() (net.Conn, error) {
-			// 兜底必须完成TLS握手: DialTLSContext约定的返回值是已握手的连接,
-			// 裸TCP连接交给http.Transport会立刻失败
+			// 兜底必须返回已握手TLS连接
 			return t.dialReal(network, host, port, func(conn net.Conn) (net.Conn, error) {
 				tlsConn := tls.Client(conn, &tls.Config{
 					ServerName: host,
@@ -309,9 +300,7 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 		})
 }
 
-// verifyPeer 证书验证回调
-// InsecureSkipVerify 关闭内置验证后手动校验:证书链(系统根)+域名匹配
-// ignoreMismatch 仅放宽域名匹配,链验证仍然生效
+// verifyPeer 手动校验证书链+域名, ignoreMismatch仅放宽域名
 func verifyPeer(rawCerts [][]byte, targetHost string, ignoreMismatch bool) error {
 	if len(rawCerts) == 0 {
 		return nil
@@ -338,7 +327,7 @@ func verifyPeer(rawCerts [][]byte, targetHost string, ignoreMismatch bool) error
 		opts.DNSName = targetHost
 	}
 	if _, err := leaf.Verify(opts); err != nil {
-		// 链有效但仅域名校验失败时,按配置决定是否忽略
+		// 仅域名校验失败时按配置忽略
 		if _, isHostname := err.(x509.HostnameError); isHostname && ignoreMismatch {
 			return nil
 		}

@@ -13,11 +13,9 @@ import (
 	"github.com/Takamiya-reborn/kodkod/internal/stats"
 )
 
-// ServeHTTP 代理入口
-// CONNECT 走隧道/中间人，absolute-form 走转发，其余 404
+// ServeHTTP 代理入口: CONNECT走隧道/MITM, 其余转发
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// 本机CRL下载: 严格吊销校验的客户端(schannel/Steam等)握手前检查证书CRL,
-	// 分发点指向本机代理端口, 无论请求是否经代理进来都在此直接应答
+	// 本机CRL下载, 握手前吊销校验用
 	if r.URL.Path == cert.CRLPath && isLocalHost(r.Host) {
 		writeCRL(w, s.certs)
 		return
@@ -29,7 +27,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.IsAbs() {
 		entry, ok := s.cfg.TryGetDomainConfig(hostname(r.Host))
 		if !ok {
-			// 未配置域名按默认规则转发(原版行为)
+			// 未配置域名按默认规则转发
 			s.forward(w, r, defaultForwardConfig)
 			return
 		}
@@ -47,9 +45,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
-// handleConnect 隧道
-// 配置域名: MITM (自签证书+按配置转发)
-// 其余域名: 直连隧道
+// handleConnect 隧道: 配置域名MITM, 其余直连
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	hijacker, ok := w.(http.Hijacker)
 	if ok != true {
@@ -63,13 +59,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	host := r.URL.Host
 	if !s.cfg.IsMatch(hostname(host)) {
-		// 直连隧道:先拨号再应答,失败可回502
+		// 先拨号再应答, 失败回502
 		s.directTunnel(conn, host)
 		return
 	}
 	rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
 	rw.Flush()
-	// MITM
 	s.mitm(conn)
 }
 
@@ -87,8 +82,7 @@ func (s *Server) directTunnel(conn net.Conn, host string) {
 	upstream.Close()
 }
 
-// mitm 中间人
-// 与客户端TLS握手后交给反向代理处理
+// mitm 中间人, TLS握手后转反向代理
 func (s *Server) mitm(conn net.Conn) {
 	tlsConn := tls.Server(flowConn{
 		Conn:      conn,
@@ -101,16 +95,14 @@ func (s *Server) mitm(conn net.Conn) {
 		conn.Close()
 		return
 	}
-	// HTTP处理器(复用ServeHTTP的非CONNECT分支)
-	// forwardTLS内部不经过stats(tracker为nil),避免TLS层重复计数
+	// HTTP处理器, tracker为nil避免TLS层重复计数
 	server := &http.Server{ErrorLog: httpErrorLogger, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 触发reverse proxy转发
 		s.forwardTLS(w, r)
 	})}
 	server.Serve(&singleConnListener{conn: tlsConn})
 }
 
-// tlsConfigWithCert TLS配置(按SNI现场颁发证书)
+// tlsConfigWithCert 按SNI现场颁发证书
 func tlsConfigWithCert(certs *cert.Service) *tls.Config {
 	return &tls.Config{
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
@@ -168,7 +160,7 @@ func writePac(w http.ResponseWriter, patterns []*config.DomainPattern) {
 	w.Write([]byte(sb.String()))
 }
 
-// forwardTLS 反向代理（TLS连接后）
+// forwardTLS TLS连接后的反向代理
 func (s *Server) forwardTLS(w http.ResponseWriter, r *http.Request) {
 	entry, ok := s.cfg.TryGetDomainConfig(hostname(r.Host))
 	if ok != true {
@@ -187,7 +179,7 @@ func hostname(host string) string {
 	return strings.ToLower(h)
 }
 
-// isLocalHost 判断请求目标是否为本机
+// isLocalHost 目标是否本机
 func isLocalHost(host string) bool {
 	h := hostname(host)
 	return h == "127.0.0.1" || h == "localhost" || h == "::1"

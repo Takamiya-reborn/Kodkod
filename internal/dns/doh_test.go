@@ -26,7 +26,7 @@ func TestDohQueryA(t *testing.T) {
 	t.Logf("github.com: %v", ips)
 }
 
-// TestDohQuerySteamStore 验证多端点并行合并:同一域名应从多个解析商拿到多个CDN边缘候选
+// TestDohQuerySteamStore 多端点并行合并验证
 func TestDohQuerySteamStore(t *testing.T) {
 	ips, err := dohQuery("store.steampowered.com", 1)
 	if err != nil {

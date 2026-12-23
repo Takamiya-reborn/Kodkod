@@ -49,7 +49,6 @@ func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 		}(i, addr)
 	}
 	wg.Wait()
-	// 收集未超时的IP，按延迟排序
 	live := make([]item, 0)
 	for _, r := range results {
 		if r.elapsed < maxDuration {
@@ -57,8 +56,7 @@ func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 		}
 	}
 	if len(live) == 0 {
-		// 测速全挂不代表拨号全挂(测速握手与实际转发路径不同),
-		// 保底返回原始候选, 由传输层逐个尝试并记忆死IP
+		// 测速全挂不代表拨号全挂, 保底返回原始候选
 		return addresses
 	}
 	for i := 1; i < len(live); i++ {
@@ -73,7 +71,7 @@ func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 	return sorted
 }
 
-// Invalidate 清空延迟缓存, 下次解析重新测速
+// Invalidate 清空延迟缓存
 func (s *IPAddressService) Invalidate() {
 	s.mu.Lock()
 	s.elapsed = make(map[string]*elapsedEntry)
@@ -83,9 +81,7 @@ func (s *IPAddressService) Invalidate() {
 // maxDuration 无穷大时间
 var maxDuration = time.Duration(1<<63 - 1)
 
-// measure 测量到指定IP的可用性
-// 443端口做真实TLS握手: 存在TCP可连但TLS挂死的黑洞边缘,
-// 只测TCP会把它们放进候选列表, 拖垮每个请求
+// measure 测IP可用性, 443做真实TLS握手防黑洞
 func (s *IPAddressService) measure(addr net.IP, domain string, port int) time.Duration {
 	key := addr.String() + ":" + itoa(port)
 	s.mu.Lock()
@@ -103,8 +99,7 @@ func (s *IPAddressService) measure(addr net.IP, domain string, port int) time.Du
 		entry.expiry = time.Now().Add(1 * time.Minute)
 	} else {
 		if port == 443 {
-			// 握手必须有deadline: 存在TCP可连但收到ClientHello后挂死的黑洞边缘,
-			// 不限时会拖住整个测速(此前api冷启动23秒的元凶之一)
+			// 握手须有deadline, 防ClientHello挂死黑洞
 			conn.SetDeadline(time.Now().Add(5 * time.Second))
 			tlsConn := tls.Client(conn, &tls.Config{
 				ServerName:         domain,

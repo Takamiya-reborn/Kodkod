@@ -8,7 +8,7 @@ import (
 	"sync"
 )
 
-// DomainResolver 域名解析器（缓存 + 持久化）
+// DomainResolver 域名解析器, 缓存+持久化
 type DomainResolver struct {
 	mu        sync.Mutex
 	endpoints map[string][]net.IP
@@ -25,7 +25,7 @@ func NewDomainResolver(service *IPAddressService, path string) *DomainResolver {
 	}
 }
 
-// Load 从磁盘读取持久化的端点
+// Load 读持久化端点
 func (r *DomainResolver) Load() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -45,8 +45,7 @@ func (r *DomainResolver) Load() {
 	}
 }
 
-// Resolve 解析域名: 探测过滤后按延迟排序返回可用IP
-// 不把测速结果固定进本层缓存: 固定的列表过时后会让传输层长时间拿到死IP
+// Resolve 解析域名, 按延迟排序; 测速结果不固化缓存
 func (r *DomainResolver) Resolve(domain string, port int) []net.IP {
 	key := domain + ":" + itoa(port)
 	r.mu.Lock()
@@ -61,7 +60,7 @@ func (r *DomainResolver) Resolve(domain string, port int) []net.IP {
 	return r.service.GetAddresses(domain, port)
 }
 
-// Invalidate 清空测速缓存(传输层候选全部失败时调用, 下次解析重新探测)
+// Invalidate 清空测速缓存
 func (r *DomainResolver) Invalidate() {
 	r.service.Invalidate()
 }
@@ -105,7 +104,7 @@ func splitKey(key string) (string, int) {
 	return key[:lastColon], port
 }
 
-// TestSpeed 对所有已记录的端点重新测速
+// TestSpeed 已记录端点重新测速
 func (r *DomainResolver) TestSpeed() {
 	r.mu.Lock()
 	keys := make([]string, 0)
@@ -129,7 +128,7 @@ func (r *DomainResolver) TestSpeed() {
 	}
 }
 
-// changed 判断IP列表是否变化
+// changed IP列表是否变化
 func changed(old []net.IP, new []net.IP) bool {
 	if len(old) != len(new) {
 		return true

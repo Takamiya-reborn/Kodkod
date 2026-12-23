@@ -8,8 +8,7 @@ import (
 	"github.com/miekg/dns"
 )
 
-// 缓存时长
-// 空结果短缓存,避免解析失败时的请求风暴
+// 缓存时长, 空结果短缓存防请求风暴
 const (
 	dohSuccessTTL = 5 * time.Minute
 	dohEmptyTTL   = 30 * time.Second
@@ -17,9 +16,7 @@ const (
 	tcpEmptyTTL   = 15 * time.Second
 )
 
-// DnsClient 多级解析:DoH+TCP备用
-// L1 进程内 DoH（IP 字面量端点，零依赖，结果缓存）
-// L2 TCP DNS 备用（TCP 不受 UDP 污染影响）
+// DnsClient 多级解析: L1 DoH, L2 TCP防污染
 type DnsClient struct {
 	mu          sync.Mutex
 	fallbacks   []*net.UDPAddr
@@ -41,7 +38,7 @@ func NewDnsClient(fallbacks []*net.UDPAddr) *DnsClient {
 	}
 }
 
-// Resolve 多级解析
+// Resolve 多级解析, DoH优先TCP备用
 func (c *DnsClient) Resolve(domain string, port int) []net.IP {
 	seen := make(map[string]bool)
 	result := make([]net.IP, 0)
@@ -77,8 +74,7 @@ func (c *DnsClient) Resolve(domain string, port int) []net.IP {
 	return result
 }
 
-// cachedLookup 带缓存与并发合并的查询
-// 同key查询共享互斥锁,并发请求只发一次
+// cachedLookup 缓存+并发合并, 同key只发一次
 func (c *DnsClient) cachedLookup(key string, query func() []net.IP, successTTL time.Duration, emptyTTL time.Duration) []net.IP {
 	lock, _ := c.lookupLocks.LoadOrStore(key, &sync.Mutex{})
 	mutex := lock.(*sync.Mutex)
@@ -103,7 +99,7 @@ func (c *DnsClient) cachedLookup(key string, query func() []net.IP, successTTL t
 	return addresses
 }
 
-// dohQueryAll DoH查询A与AAAA记录(两类记录并行, 免得缓存过期时首请求串行等两轮)
+// dohQueryAll A/AAAA并行查询
 func (c *DnsClient) dohQueryAll(domain string) []net.IP {
 	results := make([][]net.IP, 2)
 	var wg sync.WaitGroup

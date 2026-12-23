@@ -8,8 +8,7 @@ import (
 	"time"
 )
 
-// Logger 内存环形缓冲日志（UI读取），无文件输出
-// 纯绿色：磁盘零日志文件
+// Logger 内存环形缓冲日志, 无文件输出
 type Logger struct {
 	mu       sync.Mutex
 	ring     []Line
@@ -45,7 +44,7 @@ func (l *Logger) Log(level string, format string, args ...any) {
 		l.ring = l.ring[len(l.ring)-l.capacity:]
 	}
 	l.mu.Unlock()
-	// 控制台输出（windowsgui 模式下不可见，开发时有用）
+	// 控制台输出, 开发调试用
 	fmt.Fprintf(os.Stdout, "%s [%s] %s\n",
 		now.Format("2006-01-02T15:04:05.999"),
 		line.Level,

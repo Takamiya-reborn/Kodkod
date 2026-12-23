@@ -15,6 +15,9 @@ import (
 
 var exitRequested atomic.Bool
 
+// Version 版本号, release脚本经ldflags注入
+var Version = "dev"
+
 // App Wails 绑定
 type App struct {
 	ctx context.Context
@@ -64,6 +67,7 @@ func (a *App) GetSettings() map[string]interface{} {
 		"domainCount":  info.DomainCount,
 		"domainGroups": info.DomainGroups,
 		"caTrusted":    info.CATrusted,
+		"version":      Version,
 	}
 }
 
@@ -74,18 +78,14 @@ func (a *App) ExitApp() {
 	}
 }
 
-// RemoveCertificate 删除CA证书(不退出程序)
-// LocalMachine Root未提权删不掉, 走UAC提权子进程全量清理;
-// UAC被拒时回退为静默删CurrentUser(完全卸载留由uninstall兜底);
-// 磁盘CA文件一并清理; 删除后MITM不再受信任, 下次启动按需自动重装
+// RemoveCertificate 删除CA证书: UAC提权, 拒绝时回退CurrentUser
 func (a *App) RemoveCertificate() {
 	if err := cert.ElevateRemoveCert(); err != nil {
 		log.Warn("elevated cert removal skipped: %v", err)
 	}
 	cert.RemoveCA("Kodkod")
 	cert.RemoveCAFiles()
-	// 提权子进程异步删除LocalMachine, 轮询等待全部删除后再返回,
-	// 前端刷新时状态才是最终态(否则会短暂显示已信任)
+	// 轮询等删除完成, 前端才见最终态
 	for i := 0; i < 20; i++ {
 		time.Sleep(500 * time.Millisecond)
 		if !engine.Default().IsCATrusted() {
@@ -96,9 +96,7 @@ func (a *App) RemoveCertificate() {
 	log.Warn("ca removal not confirmed: UAC未确认或删除失败")
 }
 
-// InstallCertificate 手动重装CA证书
-// 先把内存CA写回磁盘(删除时文件已清, 提权子进程靠它加载),
-// 再UAC提权装LocalMachine + 免提权兜底装CurrentUser
+// InstallCertificate 重装CA: 写回磁盘, UAC装LocalMachine+CurrentUser兜底
 func (a *App) InstallCertificate() {
 	if !engine.Default().SaveCA() {
 		log.Warn("ca install skipped: no CA in memory")
@@ -117,9 +115,7 @@ func (a *App) IsCATrusted() bool {
 	return engine.Default().IsCATrusted()
 }
 
-// RemoveHostsTakeover 手动清理hosts接管块(提权执行, 持久化策略的配套开关)
-// 清理后客户端直连流量不再被接管, 仅代理模式继续生效;
-// 轮询确认块真正被清除, 避免UAC被拒时误报成功
+// RemoveHostsTakeover 提权清理hosts接管块, 轮询确认
 func (a *App) RemoveHostsTakeover() {
 	if !hosts.HasBlock() {
 		log.Info("hosts cleanup skipped: no takeover block")
@@ -146,13 +142,13 @@ func (a *App) OpenHostsLocation() {
 	}
 }
 
-// RequestQuit 标记为显式退出，避免被窗口隐藏逻辑拦截。
+// RequestQuit 标记显式退出, 绕过窗口隐藏
 func RequestQuit(ctx context.Context) {
 	exitRequested.Store(true)
 	runtime.Quit(ctx)
 }
 
-// ShouldHideOnClose 判断普通关闭操作是否应隐藏窗口。
+// ShouldHideOnClose 未显式退出则隐藏窗口
 func ShouldHideOnClose() bool {
 	return !exitRequested.Load()
 }

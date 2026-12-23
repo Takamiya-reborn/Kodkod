@@ -1,5 +1,6 @@
 # 构建产物
 /kodkod.exe
+/kodkod-*.exe
 /kodkod_debug.exe~
 /build/LICENSE
 /build/dnscrypt-proxy.exe

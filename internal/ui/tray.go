@@ -10,7 +10,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// RunTray 启动托盘事件循环，直到用户选择退出。
+// RunTray 启动托盘事件循环, 退出时回调
 func RunTray(ctx context.Context, iconFS embed.FS) error {
 	icon, err := readIcon(iconFS)
 	if err != nil {
@@ -46,7 +46,6 @@ func RunTray(ctx context.Context, iconFS embed.FS) error {
 	return nil
 }
 
-// readIcon 读取嵌入图标
 func readIcon(fsys embed.FS) ([]byte, error) {
 	data, err := fsys.ReadFile("build/icon.ico")
 	return data, err

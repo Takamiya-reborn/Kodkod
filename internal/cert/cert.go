@@ -16,23 +16,23 @@ import (
 	"time"
 )
 
-// CRLPath 本机CRL下载路径(与证书分发点URL一致)
+// CRLPath 本机CRL路径
 const CRLPath = "/kodkod.crl"
 
-// defaultCRLPort CRL分发点默认端口(HTTP代理端口)
+// defaultCRLPort CRL分发点默认端口
 const defaultCRLPort = 38457
 
-// Service CA证书服务(纯内存, 零文件)
+// Service 内存态CA证书服务
 type Service struct {
 	mu         sync.Mutex
 	caCert     *x509.Certificate
 	caKey      *rsa.PrivateKey
 	serverPool sync.Map
-	crlPort    int    // CRL分发点端口(启动时由引擎按实际代理端口设置)
-	crlBytes   []byte // CA签发的空CRL(DER, 懒生成缓存)
+	crlPort    int    // CRL分发点端口
+	crlBytes   []byte // 空CRL缓存(DER)
 }
 
-// SetCRLPort 设置CRL分发点端口(须在任何证书颁发前调用)
+// SetCRLPort 设置CRL分发点端口
 func (s *Service) SetCRLPort(port int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -41,7 +41,7 @@ func (s *Service) SetCRLPort(port int) {
 	}
 }
 
-// Start 加载(LOCALAPPDATA)或生成CA
+// Start 加载或生成CA
 func (s *Service) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -104,8 +104,7 @@ func (s *Service) GetOrCreateServerCert(domain string) (tls.Certificate, error) 
 		notAfter = caCert.NotAfter
 	}
 	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
-	// CRL分发点指向本机代理端口: schannel等客户端对无吊销信息的证书
-	// 会做硬性吊销检查并直接拒绝握手(Steam客户端因此离线)
+	// CRL分发点: schannel硬性查吊销, 缺失则握手失败
 	crlPort := s.crlPort
 	if crlPort <= 0 {
 		crlPort = defaultCRLPort
@@ -147,8 +146,7 @@ func (s *Service) RawCA() []byte {
 	return s.caCert.Raw
 }
 
-// CRL 返回CA签发的空吊销列表(DER编码)
-// 严格校验吊销状态的客户端(schannel/Steam等)下载CRL确认"未吊销"后才会放行握手
+// CRL 返回空吊销列表, 供schannel/Steam确认未吊销
 func (s *Service) CRL() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -184,7 +182,7 @@ func randomSerial() *big.Int {
 	return new(big.Int).SetBytes(data)
 }
 
-// AppDataCertDir 证书目录(LOCALAPPDATA, 父子进程共用)
+// AppDataCertDir 证书目录(LOCALAPPDATA)
 func AppDataCertDir() string {
 	if appData := os.Getenv("LOCALAPPDATA"); appData != "" {
 		return filepath.Join(appData, "Kodkod", "cert")
@@ -192,15 +190,14 @@ func AppDataCertDir() string {
 	return filepath.Join("cert")
 }
 
-// RemoveCAFiles 清理磁盘上的CA文件(LOCALAPPDATA),尽力而为
+// RemoveCAFiles 清理磁盘CA文件
 func RemoveCAFiles() {
 	caDir := AppDataCertDir()
 	os.Remove(filepath.Join(caDir, "kodkod.crt"))
 	os.Remove(filepath.Join(caDir, "kodkod.key"))
 }
 
-// SaveToDisk 把内存中的CA写回磁盘文件
-// 手动重装时提权子进程依赖磁盘文件加载CA
+// SaveToDisk 写回CA文件, 供提权子进程加载
 func (s *Service) SaveToDisk() error {
 	s.mu.Lock()
 	ca, key := s.caCert, s.caKey

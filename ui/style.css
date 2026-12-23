@@ -280,7 +280,7 @@ body {
   cursor: default;
 }
 
-/* 可展开卡片: 整卡点击展开详情 */
+/* 可展开卡片: 点击展开 */
 .setting-card.expandable {
   cursor: pointer;
 }
@@ -305,7 +305,7 @@ body {
   transform: rotate(180deg);
 }
 
-/* 折叠详情区: 与卡片同组, 展开时融合成一张卡 */
+/* 折叠详情区: 展开时与卡片融合 */
 .setting-group {
   display: block;
 }
@@ -323,7 +323,7 @@ body {
   opacity: 1;
 }
 
-/* 展开时卡片底部圆角让位给详情区 */
+/* 展开时圆角让位详情区 */
 .setting-card.expandable {
   transition: border-radius 0.25s ease;
 }
@@ -359,7 +359,7 @@ body {
   color: var(--text-3);
 }
 
-/* 域名族行: 族名左, 数量右, 行间细分割线 */
+/* 域名族行: 族名左数量右 */
 .setting-detail-inner .group-row {
   display: flex;
   align-items: center;
@@ -388,7 +388,7 @@ body {
   background: var(--accent-soft);
 }
 
-/* danger卡片右侧操作按钮: 图标式, hover显色 */
+/* danger操作按钮: hover显色 */
 .setting-actions {
   flex: none;
   display: flex;
@@ -407,7 +407,7 @@ body {
   font-family: inherit;
   border-radius: 11px;
   border: none;
-  /* 实底色块: 静止态即清晰可辨 */
+  /* 实底色块 */
   background: var(--accent-soft);
   color: var(--accent);
   cursor: pointer;
@@ -500,7 +500,7 @@ body {
   display: none;
 }
 
-/* 安装进行中的不确定进度条(替代按钮位置) */
+/* 安装不确定进度条 */
 .setting-progress {
   flex: none;
   position: relative;

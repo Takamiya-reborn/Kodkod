@@ -1,12 +1,12 @@
-// Kodkod UI: 三个页签 + 定时刷新
+// Kodkod UI: 页签 + 定时刷新
 const MAX_POINTS = 90;
 const WINDOW_MS = 90000;
 const GRID_MS = 5000;
-const HOVER_RADIUS = 20; // 悬停判定: 光标到曲线的垂直距离(px)
+const HOVER_RADIUS = 20; // 悬停判定距离(px)
 
 const state = {
   samples: [],
-  hoverPoints: null, // 最近一帧绘制的两条曲线坐标, 供悬停检测
+  hoverPoints: null, // 最近一帧曲线坐标, 供悬停检测
 };
 
 function fmtRate(v) {
@@ -26,7 +26,7 @@ function el(id) {
   return document.getElementById(id);
 }
 
-// 采样: 每秒推入一个真实样本, 绘制交给 rAF 连续渲染
+// 采样: 每秒推样本, rAF渲染
 async function refreshStats() {
   try {
     const stats = await window.go.ui.App.GetFlowStatistics();
@@ -81,19 +81,19 @@ function drawChart() {
   const now = Date.now();
   const cutoff = now - WINDOW_MS;
   const visible = state.samples.filter((sample) => sample.time >= cutoff);
-  // 数据不足一个窗口时以最早样本为时间原点, 曲线从左侧生长; 装满后按真实时间连续左移
+  // 时间原点: 数据不足取最早样本
   const origin = visible.length ? Math.max(visible[0].time, cutoff) : cutoff;
   const xForTime = (time) => plot.left + ((time - origin) / WINDOW_MS) * plotWidth;
   const yForRate = (rate) => plot.bottom - (rate / chartYMax) * plotHeight;
 
-  // 量程: 向目标值缓动, 60秒内平滑
+  // 量程缓动
   const latest = Math.max(900, ...state.samples.map((sample) => Math.max(sample.readRate, sample.writeRate)));
   if (!chartYMax) chartYMax = latest;
   const step = niceRateStep(latest / 9);
   const target = Math.ceil(latest / step) * step;
   chartYMax += (target - chartYMax) * 0.08;
 
-  // 横向网格: 固定速率刻度
+  // 横向网格
   ctx.strokeStyle = "#e8ebf3";
   ctx.lineWidth = 1;
   ctx.fillStyle = "#98a1b3";
@@ -108,7 +108,7 @@ function drawChart() {
     ctx.fillText(fmtRate(rate), plot.left - 10, y);
   }
 
-  // 纵向网格: 对齐墙钟的整5秒刻度, 始终铺满窗口; 标签按绘图区宽度自适应抽稀(只标已过去的时刻)
+  // 纵向网格: 5秒刻度, 标签自适应抽稀
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
   const labelMs = Math.ceil((64 * WINDOW_MS) / plotWidth / GRID_MS) * GRID_MS;
@@ -124,7 +124,7 @@ function drawChart() {
     if (major && t <= now) ctx.fillText(fmtTime(t), x, plot.bottom + 8);
   }
 
-  // 样本按真实时间戳定位; 末尾补一个"当前时刻"点, 曲线平滑滑到右缘
+  // 末尾补当前时刻点, 平滑到右缘
   const last = visible.length ? visible[visible.length - 1] : null;
   if (last && now - last.time > 200) {
     visible.push({ time: now, readRate: last.readRate, writeRate: last.writeRate });
@@ -135,7 +135,6 @@ function drawChart() {
     writeRate: sample.writeRate,
   }));
 
-  // 记录曲线坐标供悬停检测
   state.hoverPoints = points.length >= 2
     ? {
         write: points.map((p) => ({ x: p.x, y: yForRate(p.writeRate) })),
@@ -190,7 +189,7 @@ function drawSeries(ctx, points, key, plot, yForRate, color, fillColor) {
   ctx.lineCap = "round";
   ctx.stroke();
 
-  // 曲线末端到右缘的淡色虚线, 暗示窗口仍在积累
+  // 末端虚线: 窗口积累中
   const lastX = points[points.length - 1].x;
   const lastY = yForRate(points[points.length - 1][key]);
   if (lastX < plot.right - 2) {
@@ -224,7 +223,7 @@ function traceSmoothLine(ctx, points, key, yForRate) {
   }
 }
 
-// 悬停图例: 光标接近任一曲线时显示, 并跟随鼠标
+// 悬停图例: 贴近曲线时显示
 function setupChartHover() {
   const canvas = el("chart");
   const legend = document.querySelector(".chart-legend");
@@ -242,7 +241,7 @@ function setupChartHover() {
   });
 }
 
-// 图例定位到光标右下, 越界时翻到左上并夹在画布内
+// 图例跟随光标, 越界翻转夹边
 function placeLegend(legend, x, y, rect) {
   const pad = 14;
   const w = legend.offsetWidth;
@@ -255,7 +254,7 @@ function placeLegend(legend, x, y, rect) {
   legend.style.top = Math.max(4, top) + "px";
 }
 
-// 光标x处对曲线做线性插值, 判断垂直距离
+// 光标x线性插值, 判垂直距离
 function nearCurve(pts, x, y) {
   if (!pts || pts.length < 2) return false;
   if (x < pts[0].x || x > pts[pts.length - 1].x) return false;
@@ -296,7 +295,7 @@ function refreshLogs() {
   });
 }
 
-// 设置页: 只读信息 + 删除证书入口
+// 设置页: 只读信息+证书入口
 function refreshSettings() {
   window.go.ui.App.GetSettings().then(function (s) {
     if (!s) return;
@@ -308,6 +307,7 @@ function refreshSettings() {
     // 未信任时才显示重装按钮
     el("install-cert").classList.toggle("hidden", !!s.caTrusted);
     el("setting-domains").textContent = (s.domainCount || 0) + " 个";
+    el("setting-version").textContent = s.version || "dev";
     fillDetailList("dns-detail-list", s.fallbackDns || []);
     fillDomainGroups(s.domainGroups || []);
   }).catch(function (err) {
@@ -315,7 +315,7 @@ function refreshSettings() {
   });
 }
 
-// 域名族面板: 每族一行(族名 + 数量)
+// 域名族面板: 每族一行
 function fillDomainGroups(groups) {
   const detail = el("domains-detail-list");
   detail.innerHTML = "";
@@ -336,7 +336,7 @@ function fillDomainGroups(groups) {
   });
 }
 
-// 详情面板: 逐行填充(带序号)
+// 详情面板: 逐行填充
 function fillDetailList(containerId, items) {
   const detail = el(containerId);
   detail.innerHTML = "";
@@ -354,7 +354,7 @@ function fillDetailList(containerId, items) {
   });
 }
 
-// 可展开卡片: 点击开/合
+// 可展开卡片开合
 function setupExpandableCard(cardId, detailId) {
   el(cardId).addEventListener("click", function () {
     const card = el(cardId);
@@ -391,7 +391,7 @@ window.addEventListener("load", function () {
   if (firstTab) firstTab.click();
   setInterval(refreshStats, 1000);
   setInterval(refreshLogs, 1000);
-  // 连续渲染: 曲线按真实时间戳平滑左移
+  // 连续渲染: 曲线平滑左移
   (function loop() {
     drawChart();
     requestAnimationFrame(loop);
@@ -399,7 +399,7 @@ window.addEventListener("load", function () {
   window.addEventListener("resize", drawChart);
 });
 
-// 删除证书(设置页): 确认后清除信任, 程序继续运行
+// 删除证书: 确认后清除信任
 function setupRemoveCert() {
   el("remove-cert").addEventListener("click", function () {
     if (!confirm("将删除本机信任的 Kodkod CA 证书(MITM将不可用,下次启动自动重装),是否继续?")) return;
@@ -411,7 +411,7 @@ function setupRemoveCert() {
   });
 }
 
-// 清理hosts接管(设置页): 确认后提权清除接管块
+// 清理hosts接管: 提权清除
 function setupRemoveHosts() {
   el("remove-hosts").addEventListener("click", function () {
     if (!confirm("将清除系统 hosts 中写入的域名接管块,清除后客户端接管失效(仅代理模式生效),是否继续?")) return;
@@ -421,7 +421,7 @@ function setupRemoveHosts() {
   });
 }
 
-// 打开hosts文件位置(设置页)
+// 打开hosts位置
 function setupOpenHostsFolder() {
   el("open-hosts-folder").addEventListener("click", function () {
     window.go.ui.App.OpenHostsLocation().catch(function (err) {
@@ -430,7 +430,7 @@ function setupOpenHostsFolder() {
   });
 }
 
-// 重装CA证书(设置页): 点击后按钮变进度条, 轮询信任状态直到安装完成
+// 重装CA: 按钮变进度条, 轮询状态
 function setupInstallCert() {
   el("install-cert").addEventListener("click", function () {
     const btn = el("install-cert");
@@ -445,14 +445,14 @@ function setupInstallCert() {
           bar.classList.add("hidden");
           refreshSettings();
         } else if (Date.now() - started > 45000) {
-          // 超时(UAC被拒或安装失败): 恢复按钮
+          // 超时(UAC被拒): 恢复按钮
           clearInterval(timer);
           bar.classList.add("hidden");
           btn.classList.remove("hidden");
           refreshSettings();
         }
       }).catch(function () {
-        /* 轮询失败静默重试 */
+        /* 静默重试 */
       });
     }, 600);
     window.go.ui.App.InstallCertificate().catch(function (err) {
@@ -464,7 +464,6 @@ function setupInstallCert() {
   });
 }
 
-// 重新打开页面时显示窗口（可用托盘或快捷方式重新唤起）
 function exitApp() {
   window.go.ui.App.ExitApp();
 }

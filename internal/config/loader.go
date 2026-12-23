@@ -21,10 +21,10 @@ type Options struct {
 type DomainConfigEntry struct {
 	Pattern *DomainPattern
 	Config  *DomainConfig
-	Group   string // 所属配置族(来源文件名, 主配置为空)
+	Group   string // 所属配置族, 主配置为空
 }
 
-// DomainGroup 域名族统计(设置页按族展示)
+// DomainGroup 域名族统计
 type DomainGroup struct {
 	Name  string `json:"name"`
 	Count int    `json:"count"`
@@ -103,7 +103,7 @@ func stripJSONComments(data []byte) []byte {
 	return out
 }
 
-// Load 加载配置：embedded appsettings 为默认
+// Load 加载配置, embedded 为默认
 func Load(appsettings fs.FS) (*Options, error) {
 	type configFile struct {
 		group string
@@ -117,7 +117,7 @@ func Load(appsettings fs.FS) (*Options, error) {
 		sort.Strings(names)
 		for _, name := range names {
 			if subData, err := fs.ReadFile(appsettings, name); err == nil {
-				// 族名取自文件名: appsettings.<group>.json
+				// 族名取自文件名
 				group := strings.TrimPrefix(strings.TrimSuffix(name, ".json"), "appsettings.")
 				files = append(files, configFile{group: group, data: subData})
 			}
@@ -137,7 +137,7 @@ func Load(appsettings fs.FS) (*Options, error) {
 	return options, nil
 }
 
-// mergeInto 合并 JSON 配置到 options（支持注释）
+// mergeInto 合并 JSON 配置, 支持注释
 func mergeInto(options *Options, data []byte, group string) {
 	cleaned := stripJSONComments(data)
 	var root struct {
@@ -191,7 +191,7 @@ func mergeDomainConfig(options *Options, pattern string, cfg DomainConfig, group
 	})
 }
 
-// Build 排序域名条目，生成最终配置模型
+// Build 排序并生成配置
 func (o *Options) Build() *Config {
 	sort.SliceStable(o.DomainConfigs, func(i, j int) bool {
 		return o.DomainConfigs[i].Pattern.Compare(o.DomainConfigs[j].Pattern) < 0
@@ -214,8 +214,7 @@ type Config struct {
 	cache         map[string]*DomainConfigEntry
 }
 
-// ClientHostsDomains 可写入hosts的域名清单
-// hosts不支持通配符, 过滤掉带*的; 且必须命中转发配置, 否则443反代无法承接
+// ClientHostsDomains 可写hosts域名, 滤通配符, 须命中转发
 func (c *Config) ClientHostsDomains() []string {
 	out := make([]string, 0, len(c.HostsDomains))
 	seen := make(map[string]bool)
@@ -233,7 +232,7 @@ func (c *Config) ClientHostsDomains() []string {
 	return out
 }
 
-// IsMatch 判断域名是否命中配置
+// IsMatch 域名是否命中
 func (c *Config) IsMatch(domain string) bool {
 	_, ok := c.cache[domain]
 	if ok {
@@ -248,7 +247,7 @@ func (c *Config) IsMatch(domain string) bool {
 	return false
 }
 
-// TryGetDomainConfig 获取域名配置（含缓存）
+// TryGetDomainConfig 域名配置, 含缓存
 func (c *Config) TryGetDomainConfig(domain string) (*DomainConfigEntry, bool) {
 	if entry, ok := c.cache[domain]; ok {
 		return entry, true
@@ -262,7 +261,7 @@ func (c *Config) TryGetDomainConfig(domain string) (*DomainConfigEntry, bool) {
 	return nil, false
 }
 
-// GetDomainPatterns 获取所有域名表达式
+// GetDomainPatterns 所有域名表达式
 func (c *Config) GetDomainPatterns() []*DomainPattern {
 	patterns := make([]*DomainPattern, 0)
 	for _, entry := range c.entries {
@@ -271,8 +270,7 @@ func (c *Config) GetDomainPatterns() []*DomainPattern {
 	return patterns
 }
 
-// GetDomainGroups 按配置族聚合统计(族名→域名数, 按族名字母序)
-// 主配置条目归入"内置"
+// GetDomainGroups 按族聚合统计, 主配置归入"内置"
 func (c *Config) GetDomainGroups() []DomainGroup {
 	counts := make(map[string]int)
 	for _, entry := range c.entries {

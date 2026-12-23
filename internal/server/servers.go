@@ -33,8 +33,7 @@ func Start(port int, cfg *config.Config, certs *cert.Service, resolver ReverseRe
 	return server
 }
 
-// ListenDirect 监听直连TLS端口(443), 承接hosts接管后的客户端直连流量
-// 必须先成功监听再写hosts, 否则会把客户端指到死端口
+// ListenDirect 监听443直连TLS, 承接hosts接管流量
 func (s *Server) ListenDirect(port int) bool {
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", intToStr(port)))
 	if err != nil {
@@ -66,7 +65,6 @@ func (s *Server) listen(port int) {
 	httpServer.Serve(ln)
 }
 
-// intToStr 整数转字符串
 func intToStr(v int) string {
 	if v == 0 {
 		return "0"

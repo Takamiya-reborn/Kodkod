@@ -5,14 +5,13 @@ import (
 	"strings"
 )
 
-// DomainPattern 域名表达式
-// '*' 表示除 '.' 之外任意 0 到多个字符
+// DomainPattern 域名表达式, '*' 通配
 type DomainPattern struct {
 	domainPattern string
 	regex         *regexp.Regexp
 }
 
-// NewDomainPattern 创建域名表达式
+// NewDomainPattern 创建表达式
 func NewDomainPattern(domainPattern string) *DomainPattern {
 	regexPattern := regexp.QuoteMeta(domainPattern)
 	regexPattern = strings.ReplaceAll(regexPattern, `\*`, `[^\.]*`)
@@ -22,14 +21,12 @@ func NewDomainPattern(domainPattern string) *DomainPattern {
 	}
 }
 
-// IsMatch 是否与指定域名匹配
+// IsMatch 域名匹配
 func (p *DomainPattern) IsMatch(domain string) bool {
 	return p.regex.MatchString(domain)
 }
 
-// Compare 与另一个表达式比较（排序用）：
-// 先比较分段数量，再从右向左逐段比较，'*' 视为最大值
-// 实际域名的优先级高于通配符表达式
+// Compare 排序: 分段数, 右向左逐段, '*' 最大
 func (p *DomainPattern) Compare(other *DomainPattern) int {
 	if other == nil {
 		return 1

@@ -15,8 +15,7 @@ const savedOverrideKey = "ProxyOverrideSaved"
 const registryPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 
 
-// getProxyEnable 读取ProxyEnable, 兼容REG_SZ和REG_DWORD两种类型
-// (Windows原生写DWORD, kodkod写SZ, 其他代理软件两种都可能写)
+// getProxyEnable 读ProxyEnable, 兼容REG_SZ/REG_DWORD
 func getProxyEnable() string {
 	if v := getRegistryValue(registryPath, "ProxyEnable"); v != "" {
 		return v
@@ -43,22 +42,20 @@ func clearSaved() {
 		return
 	}
 	defer key.Close()
-	// 值不存在时的报错可忽略
+	// 值不存在报错可忽略
 	key.DeleteValue(savedEnableKey)
 	key.DeleteValue(savedServerKey)
 	key.DeleteValue(savedOverrideKey)
 }
 
-// TakeOver 启用系统代理并保存原值
-// 返回是否有原代理生效（例如 Clash）
+// TakeOver 启用代理并保存原值, 返回是否原有代理
 func TakeOver(port int) bool {
 	selfAddr := fmt.Sprintf("127.0.0.1:%d", port)
 	originalEnable := getProxyEnable()
 	originalServer := getRegistryValue(registryPath, "ProxyServer")
 	originalOverride := getRegistryValue(registryPath, "ProxyOverride")
 
-	// 上次运行未正常恢复(崩溃/被杀/断电): 当前代理就是kodkod自己的残留,
-	// 真实原值已丢失 → 不再把残留存为"原值", 按原本无代理自愈
+	// 残留自愈: 上次未正常恢复, 残留不当原值
 	staleSaved := getRegistryValue(registryPath, savedServerKey) != ""
 	if staleSaved || originalServer == selfAddr {
 		clearSaved()
@@ -68,21 +65,20 @@ func TakeOver(port int) bool {
 		return false
 	}
 
-	// 保存原值到注册表（新进程Restore可读）
+	// 保存原值, 供Restore跨进程读
 	if originalEnable != "" && originalEnable != "0" || originalServer != "" {
 		setRegistryValue(registryPath, savedEnableKey, originalEnable)
 		setRegistryValue(registryPath, savedServerKey, originalServer)
 		setRegistryValue(registryPath, savedOverrideKey, originalOverride)
 	}
 
-	// 设置系统代理
 	setRegistryValue(registryPath, "ProxyEnable", "1")
 	setRegistryValue(registryPath, "ProxyServer", selfAddr)
 	if originalOverride != "" {
 		setRegistryValue(registryPath, "ProxyOverride", originalOverride)
 	}
 
-	// 冲突检测：原代理已在生效
+	// 冲突检测: 原代理生效
 	if originalServer != "" && originalEnable != "0" && originalEnable != "" {
 		return true
 	}
@@ -90,7 +86,7 @@ func TakeOver(port int) bool {
 	return false
 }
 
-// refresh 通知系统代理设置已更改
+// refresh 通知系统代理已更改
 func refresh() {
 	wininet := syscall.NewLazyDLL("wininet.dll")
 	procSetOpt := wininet.NewProc("InternetSetOptionW")
@@ -100,7 +96,7 @@ func refresh() {
 	procSetOpt.Call(0, 37, 0, 0)
 }
 
-// Restore 恢复原系统代理设置（跨进程可用）
+// Restore 恢复原代理设置, 跨进程可用
 func Restore() {
 	savedEnable := getRegistryValue(registryPath, savedEnableKey)
 	savedServer := getRegistryValue(registryPath, savedServerKey)
@@ -112,10 +108,9 @@ func Restore() {
 			setRegistryValue(registryPath, "ProxyOverride", savedOverride)
 		}
 	} else {
-		// 接管时原本无代理 → 关闭代理
+		// 原本无代理, 直接关闭
 		setRegistryValue(registryPath, "ProxyEnable", "0")
 	}
-	// 清理持久键
 	clearSaved()
 	refresh()
 }

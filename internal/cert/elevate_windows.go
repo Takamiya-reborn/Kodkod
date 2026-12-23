@@ -10,9 +10,7 @@ import (
 var shell32 = syscall.NewLazyDLL("shell32.dll")
 var procShellExecute = shell32.NewProc("ShellExecuteW")
 
-// ElevateInstallCert 通过UAC弹窗安装CA证书
-// exe自身以runas提权执行install-cert子命令,子进程窗口隐藏(SW_HIDE),
-// 避免提权时闪出命令行/主窗口打断无感体验
+// ElevateInstallCert UAC提权安装CA, 子进程窗口隐藏
 func ElevateInstallCert() error {
 	exePath, err := os.Executable()
 	if err != nil {
@@ -33,8 +31,7 @@ func ElevateInstallCert() error {
 	return shellExecuteRunas(verb, exe, args)
 }
 
-// ElevateRemoveCert 通过UAC弹窗提权卸载CA证书
-// LocalMachine Root未提权删不掉, 由子进程uninstall-cert完成
+// ElevateRemoveCert UAC提权卸载CA
 func ElevateRemoveCert() error {
 	exePath, err := os.Executable()
 	if err != nil {

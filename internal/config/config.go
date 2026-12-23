@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// ResponseConfig 响应配置（阻断请求直接响应）
+// ResponseConfig 阻断响应配置
 type ResponseConfig struct {
 	StatusCode   int    `json:"StatusCode"`
 	ContentType  string `json:"ContentType"`
@@ -25,7 +25,7 @@ type DomainConfig struct {
 	Response              *ResponseConfig `json:"Response"`
 }
 
-// GetTimeout 获取请求超时时长，格式 "00:02:00"
+// GetTimeout 超时时长, 格式 "00:02:00"
 func (c *DomainConfig) GetTimeout() time.Duration {
 	if c.Timeout == "" {
 		return 0
@@ -40,7 +40,7 @@ func (c *DomainConfig) GetTimeout() time.Duration {
 	return time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(s)*time.Second
 }
 
-// GetIPAddress 获取自定义IP
+// GetIPAddress 自定义IP
 func (c *DomainConfig) GetIPAddress() net.IP {
 	if c.IPAddress == "" {
 		return nil
@@ -48,16 +48,14 @@ func (c *DomainConfig) GetIPAddress() net.IP {
 	return net.ParseIP(c.IPAddress)
 }
 
-// SniPattern SNI表达式的变量
+// SniPattern SNI变量
 const (
 	SniPatternDomain    = "@domain"
 	SniPatternIPAddress = "@ipaddress"
 	SniPatternRandom    = "@random"
 )
 
-// GetSniValue 获取SNI值
-// TLSSni=false 返回空表示不发送SNI
-// TLSSni=true 且无表达式时使用域名
+// GetSniValue SNI值, false表示不发SNI
 func (c *DomainConfig) GetSniValue(domain string) string {
 	if !c.TLSSni {
 		return ""
@@ -66,14 +64,13 @@ func (c *DomainConfig) GetSniValue(domain string) string {
 	if value == "" {
 		return domain
 	}
-	// 应用 @domain 与 @random 位置变量
 	value = replaceIgnoreCase(value, SniPatternDomain, domain)
 	return replaceIgnoreCase(value,
 		SniPatternRandom,
 		strconv.FormatInt(time.Now().UnixNano()/int64(time.Millisecond), 10))
 }
 
-// ApplySniIPAddress 将 @ipaddress 变量替换为实际连接的IP
+// ApplySniIPAddress 替换 @ipaddress
 func ApplySniIPAddress(sniValue string, address net.IP) string {
 	return replaceIgnoreCase(sniValue, SniPatternIPAddress, address.String())
 }

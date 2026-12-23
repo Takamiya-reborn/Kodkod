@@ -39,7 +39,6 @@ const (
 	sha1Prop          = 3          // CERT_SHA1_HASH_PROP_ID
 )
 
-// certContext CERT_CONTEXT
 type certContext struct {
 	EncodingType uint32
 	Buffer       *byte
@@ -48,7 +47,7 @@ type certContext struct {
 	ProvHandle   uintptr
 }
 
-// storeName 存储显示名(诊断用)
+// storeName 存储名(诊断用)
 func storeName(flags uint32) string {
 	if flags&storeLocalMachine != 0 {
 		return "LocalMachine"
@@ -59,9 +58,7 @@ func storeName(flags uint32) string {
 	return "未知存储"
 }
 
-// openRootStore 打开Root存储(0=当前用户, storeLocalMachine=本机)
-// 注意: CERT_STORE_PROV_SYSTEM(10)为SYSTEM_W变体,店名必须传UTF-16,
-// 传窄字节会被解析成乱码店名,静默打开一个幽灵存储(注册表可见潒瑯残留)
+// openRootStore 打开Root存储, 店名须UTF-16(窄字节开成幽灵存储)
 func openRootStore(flags uint32) uintptr {
 	name, _ := syscall.UTF16PtrFromString("Root")
 	handle, _, _ := procOpenStore.Call(
@@ -74,9 +71,7 @@ func openRootStore(flags uint32) uintptr {
 	return handle
 }
 
-// asCertContext 还原Win32返回的CERT_CONTEXT指针。
-// 指针由crypt32分配并持有,按Win32约定在传回API或关闭存储前有效,
-// Go GC不参与其生命周期;vet的unsafeptr无法证明该契约,属预期误报。
+// asCertContext 还原CERT_CONTEXT指针(GC不管理, vet误报)
 func asCertContext(raw uintptr) *certContext {
 	return (*certContext)(unsafe.Pointer(raw))
 }
@@ -94,9 +89,7 @@ func getHash(ctx *certContext) [20]byte {
 	return hash
 }
 
-// InstallCA CA装入信任根
-// LocalMachine需提权,失败回落CurrentUser(免提权)
-// 失败时返回包含各存储原因的错误,便于日志诊断
+// InstallCA CA装入信任根, LM失败回落CU
 func (s *Service) InstallCA() error {
 	caBytes := s.RawCA()
 	if caBytes == nil {
@@ -113,9 +106,7 @@ func (s *Service) InstallCA() error {
 	return fmt.Errorf("LocalMachine: %v; CurrentUser: %v", errLM, errCU)
 }
 
-// addToStore 装入指定Root存储(替换同名旧证书)
-// CurrentUser: 注册表直写静默安装(CertAdd/DeleteCertificateFromStore对Root必弹系统确认框)
-// LocalMachine: crypt32 API,仅提权子进程可达(权限即门槛,无系统弹窗)
+// addToStore 装入Root存储: CU注册表静默, LM走crypt32(需提权)
 func addToStore(flags uint32, caBytes []byte) error {
 	caHash := fingerprint(caBytes)
 	if flags&storeCurrentUser != 0 {
@@ -127,15 +118,12 @@ func addToStore(flags uint32, caBytes []byte) error {
 	}
 	defer procCloseStore.Call(store, 0)
 
-	// 清理同名旧CA
-	// 枚举只读收集指纹,LocalMachine删除失败(未提权)报错走UAC兜底,
-	// 不可prev=0重启枚举: 证书未被移除会再次命中同一证书,构成死循环。
+	// 清同名旧CA, prev=0重启枚举会死循环
 	foreign := collectForeignHashes(store, caHash)
 	if err := deleteHashes(flags, foreign); err != nil {
 		return err
 	}
 
-	// 添加新证书
 	result, _, callErr := procAddEnc.Call(store, encType,
 		uintptr(unsafe.Pointer(&caBytes[0])),
 		uintptr(len(caBytes)),
@@ -148,7 +136,7 @@ func addToStore(flags uint32, caBytes []byte) error {
 	return nil
 }
 
-// addToCurrentUserRoot 清理同名旧CA后经注册表静默装入HKCU Root
+// addToCurrentUserRoot 注册表静默装入HKCU Root
 func addToCurrentUserRoot(caBytes []byte, caHash [20]byte) error {
 	if store := openRootStore(storeCurrentUser); store != 0 {
 		foreign := collectForeignHashes(store, caHash)
@@ -163,9 +151,7 @@ func addToCurrentUserRoot(caBytes []byte, caHash [20]byte) error {
 	return nil
 }
 
-// registryAddCurrentUserRoot 写入HKCU Root注册表视图,静默信任CA
-// 写入内容为CertSerializeCertificateStoreElement生成的序列化证书元素,
-// 与crypt32自身写盘格式一致,枚举/schannel链验证均实时可见
+// registryAddCurrentUserRoot 写HKCU Root注册表键, 静默信任CA
 func registryAddCurrentUserRoot(der []byte) bool {
 	blob, ok := serializeCertElement(der)
 	if !ok {
@@ -181,7 +167,7 @@ func registryAddCurrentUserRoot(der []byte) bool {
 	return key.SetBinaryValue("Blob", blob) == nil
 }
 
-// serializeCertElement 生成crypt32序列化证书元素(注册表Blob值的格式)
+// serializeCertElement 生成注册表Blob序列化元素
 func serializeCertElement(der []byte) ([]byte, bool) {
 	ctxRaw, _, _ := procCreateCtx.Call(
 		encType,
@@ -208,22 +194,16 @@ func serializeCertElement(der []byte) ([]byte, bool) {
 	return buf, true
 }
 
-// currentUserRootPath HKCU Root存储的注册表视图
-// CurrentUser\Root即此路径,注册表键名为证书SHA1指纹大写hex
+// currentUserRootPath HKCU Root注册表视图, 键名为SHA1指纹
 const currentUserRootPath = `Software\Microsoft\SystemCertificates\Root\Certificates`
 
-// registryDeleteCert 按指纹从HKCU Root注册表视图删除证书键
-// CertDeleteCertificateFromStore对Root存储必弹系统确认框且无开关,
-// 直接删注册表键是标准静默删除方式,效果与API一致(schannel实时读取该视图)
-// 键不存在视为成功: 枚举视图合并了LocalMachine等物理存储,
-// 非HKCU的证书删除不了也无需删除,由UAC提权路径负责清理
+// registryDeleteCert 按指纹删HKCU Root键, 静默, 键不存在视为成功
 func registryDeleteCert(hash [20]byte) bool {
 	name := strings.ToUpper(hex.EncodeToString(hash[:]))
-	// 证书键下挂Blob子键,RegDeleteKey不递归,先清子键再删本体
+	// 先清Blob子键再删本体
 	certPath := currentUserRootPath + `\` + name
 	key, err := registry.OpenKey(registry.CURRENT_USER, certPath, registry.READ|windows.DELETE)
 	if err != nil {
-		// 键不存在 → 证书不在CurrentUser物理存储,目标已达成
 		return errors.Is(err, syscall.ERROR_FILE_NOT_FOUND)
 	}
 	subs, _ := key.ReadSubKeyNames(-1)
@@ -240,11 +220,10 @@ func registryDeleteCert(hash [20]byte) bool {
 	if err == nil {
 		return true
 	}
-	// 本体也不存在 → 同样视为达成
 	return errors.Is(err, syscall.ERROR_FILE_NOT_FOUND)
 }
 
-// collectForeignHashes 枚举存储收集同名旧CA指纹(只读,不触发任何系统交互)
+// collectForeignHashes 枚举收集同名旧CA指纹(只读)
 func collectForeignHashes(store uintptr, caHash [20]byte) [][20]byte {
 	var hashes [][20]byte
 	var prev uintptr
@@ -264,9 +243,7 @@ func collectForeignHashes(store uintptr, caHash [20]byte) [][20]byte {
 	return hashes
 }
 
-// deleteHashes 删除指定指纹的证书
-// CurrentUser: 注册表静默删除(Root存储API删除必弹系统确认框)
-// LocalMachine: API删除,仅提权子进程可成功(不弹确认框,权限即门槛)
+// deleteHashes 删除指定指纹: CU注册表静默, LM走API
 func deleteHashes(flags uint32, hashes [][20]byte) error {
 	if len(hashes) == 0 {
 		return nil
@@ -351,15 +328,13 @@ func fingerprint(data []byte) [20]byte {
 	return sha1.Sum(data)
 }
 
-// RemoveCA 从信任根删除CA(卸载清理,双存储尽力而为)
+// RemoveCA 双存储删CA, 尽力而为
 func RemoveCA(commonName string) {
 	removeFromStore(storeLocalMachine, commonName)
 	removeFromStore(storeCurrentUser, commonName)
 }
 
-// removeFromStore 从指定Root存储删除指定CN证书(卸载清理,尽力而为)
-// 枚举只读收集指纹再删除,避免边删边枚举的prev=0重启死循环;
-// CurrentUser删除经注册表静默完成,无系统确认框
+// removeFromStore 只读枚举收集指纹再删, 避免边删边枚举死循环
 func removeFromStore(flags uint32, commonName string) {
 	var hashes [][20]byte
 	if store := openRootStore(flags); store != 0 {
@@ -380,8 +355,7 @@ func removeFromStore(flags uint32, commonName string) {
 	deleteHashes(flags, hashes)
 }
 
-// storeContainsForeign 检查指定视图中是否存在CN=Kodkod但指纹不同的旧CA
-// 同名新旧CA并存会导致schannel配错根(签名验证失败0x80096004)
+// storeContainsForeign 查同名旧CA残留(致0x80096004)
 func storeContainsForeign(flags uint32, caHash [20]byte) bool {
 	store := openRootStore(flags)
 	if store == 0 {
@@ -403,9 +377,7 @@ func storeContainsForeign(flags uint32, caHash [20]byte) bool {
 	return false
 }
 
-// IsInstalled 检查当前CA是否已正确安装
-// 条件: 当前CA在任一存储可见,且LocalMachine中无同名旧CA残留
-// 检测为只读打开,非提权也可进行
+// IsInstalled 当前CA已装且LM无同名旧CA残留
 func (s *Service) IsInstalled() bool {
 	caBytes := s.RawCA()
 	if caBytes == nil {

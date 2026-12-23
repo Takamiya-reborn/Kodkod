@@ -13,9 +13,7 @@ import (
 	"github.com/miekg/dns"
 )
 
-// DoH端点(IP字面量免引导)
-// 多端点并行查询合并结果:同一域名在不同解析商处返回不同CDN边缘,
-// 单一来源拿到"黑洞边缘"(TCP可连但请求挂死)时无候选可用,合并后由上层逐个重试
+// DoH端点(IP字面量), 多端点并行合并防黑洞边缘
 var dohEndpoints = []string{
 	"https://223.5.5.5/dns-query",
 	"https://1.12.12.12/dns-query",
@@ -26,7 +24,6 @@ var dohEndpoints = []string{
 
 // dohQuery DoH查询(并行所有端点,合并去重)
 func dohQuery(domain string, qtype uint16) ([]net.IP, error) {
-	// 构造 DNS wireformat 请求
 	message := new(dns.Msg)
 	message.SetQuestion(dns.Fqdn(domain), qtype)
 	message.RecursionDesired = true
@@ -88,7 +85,6 @@ func dohExchange(endpoint string, wire []byte, qtype uint16) ([]net.IP, error) {
 		return nil, ioErr
 	}
 
-	// 解析响应
 	reply := new(dns.Msg)
 	if unErr := reply.Unpack(body); unErr != nil {
 		return nil, unErr
@@ -96,7 +92,7 @@ func dohExchange(endpoint string, wire []byte, qtype uint16) ([]net.IP, error) {
 	return extractIPs(reply), nil
 }
 
-// extractIPs 从 DNS 响应提取 IP
+// extractIPs 提取响应IP
 func extractIPs(reply *dns.Msg) []net.IP {
 	result := make([]net.IP, 0)
 	for _, rr := range reply.Answer {

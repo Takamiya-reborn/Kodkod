@@ -69,7 +69,7 @@ func (s *Stats) GetFlowStatistics() Statistics {
 	}
 }
 
-// rate 计算滑动窗口速率
+// clean 清理过期样本并求和
 func clean(ticks []tick, now time.Time) ([]tick, int) {
 	sum := 0
 	keep := ticks[:0]
