@@ -16,13 +16,15 @@ import (
 
 // Engine 引擎生命周期
 type Engine struct {
-	mu        sync.Mutex
-	running   bool
-	cfg       *config.Config
-	resolver  *dns.DomainResolver
-	certs     cert.Service
-	servers   *server.Server
-	statsInst stats.Stats
+	mu         sync.Mutex
+	running    bool
+	tookOver   bool // 已接管系统代理(panic路径Stop时据此决定是否恢复)
+	gitProxied bool // 已接管git代理
+	cfg        *config.Config
+	resolver   *dns.DomainResolver
+	certs      cert.Service
+	servers    *server.Server
+	statsInst  stats.Stats
 }
 
 // New 引擎构造
@@ -63,18 +65,26 @@ func (e *Engine) Start() error {
 	e.resolver = dns.NewDomainResolver(ipService, "")
 	go runTestSpeed(e.resolver)
 
-	// 证书(内存生成+安装)
+	// 证书: 未信任时先试免提权安装(CurrentUser Root),不干净再弹UAC清理
 	certService := &cert.Service{}
 	if err := certService.Start(); err != nil {
 		log.Warn("cert init failed: %v", err)
 	}
-	// CA已在信任根则跳过; 缺失则弹UAC子进程安装(仅一次)
 	if certService.IsInstalled() {
 		log.Info("ca already trusted")
 	} else {
-		log.Info("requesting CA install (UAC)")
-		if err := elevateInstallCert(); err != nil {
-			log.Warn("CA install request failed: %v", err)
+		if err := certService.InstallCA(); err != nil {
+			log.Warn("ca silent install failed: %v", err)
+		}
+		if certService.IsInstalled() {
+			log.Info("ca installed")
+		} else {
+			// 本机存储仍有同名旧CA等残留,需提权安装清理
+			log.Info("requesting CA install (UAC)")
+			if err := elevateInstallCert(); err != nil {
+				log.Warn("CA install request failed: %v", err)
+			}
+			go waitCAInstalled(certService)
 		}
 	}
 
@@ -82,7 +92,9 @@ func (e *Engine) Start() error {
 	if conflict := sysnet.TakeOver(e.cfg.HTTPProxyPort); conflict {
 		log.Warn("系统代理已被其他软件占用(如Clash), kodkod接管后退出时恢复")
 	}
+	e.tookOver = true
 	sysnet.SetGitProxy(e.cfg.HTTPProxyPort)
+	e.gitProxied = true
 
 	// 代理服务器
 	e.servers = server.Start(e.cfg.HTTPProxyPort, e.cfg, certService, e.resolver, &e.statsInst)
@@ -90,24 +102,41 @@ func (e *Engine) Start() error {
 	return nil
 }
 
+// waitCAInstalled 后台等待UAC安装完成并报告结果
+func waitCAInstalled(certService *cert.Service) {
+	for i := 0; i < 60; i++ {
+		time.Sleep(500 * time.Millisecond)
+		if certService.IsInstalled() {
+			log.Info("ca installed successfully")
+			return
+		}
+	}
+	log.Warn("CA安装未完成: MITM域名的HTTPS请求会被浏览器/git拒绝, 请重启程序并在UAC弹窗中确认")
+}
+
 // runTestSpeed 测速循环
 func runTestSpeed(resolver *dns.DomainResolver) {
 	for {
-		time.Sleep(1 * time.Second)
+		time.Sleep(5 * time.Minute)
 		resolver.TestSpeed()
 	}
 }
 
 // Stop 停止并恢复系统设置
+// CA保持信任不删除: CA持久化在LOCALAPPDATA,装一次即可,
+// 退出弹"根证书存储"删除确认框违背无感设计,仅uninstall子命令清理证书
+// 按接管标记恢复, Start中途panic(已接管但running未置位)也能正确恢复
 func (e *Engine) Stop() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.running == false {
-		return
+	if e.tookOver {
+		sysnet.Restore()
+		e.tookOver = false
 	}
-	sysnet.Restore()
-	sysnet.RestoreGitProxy()
-	cert.RemoveCA("Kodkod")
+	if e.gitProxied {
+		sysnet.RestoreGitProxy()
+		e.gitProxied = false
+	}
 	e.running = false
 }
 

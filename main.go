@@ -31,6 +31,8 @@ func main() {
 				fmt.Fprintf(os.Stderr, "write panic_main.txt: %v\npanic: %v\n%s", err, rec, debug.Stack())
 			}
 		}
+		// panic退出也恢复系统代理/git代理, 避免残留污染下次启动
+		engine.Default().Stop()
 	}()
 	println("main enter")
 	// uninstall 子命令: 清理残留(证书/代理/git配置)
@@ -89,6 +91,8 @@ func main() {
 				defer func() {
 					if rec := recover(); rec != nil {
 						os.WriteFile("panic_engine.txt", fmt.Appendf(nil, "%v\n%s", rec, debug.Stack()), 0644)
+						// Start中途panic(可能已接管代理)也要恢复
+						engine.Default().Stop()
 					}
 				}()
 				engine.Default().Start()
