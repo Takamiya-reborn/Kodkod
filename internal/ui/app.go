@@ -52,6 +52,17 @@ func (a *App) GetLogs() []map[string]interface{} {
 	return result
 }
 
+// GetSettings 获取设置页信息
+func (a *App) GetSettings() map[string]interface{} {
+	info := engine.Default().GetSettingsInfo()
+	return map[string]interface{}{
+		"proxyAddress": info.ProxyAddress,
+		"fallbackDns":  info.FallbackDns,
+		"domainCount":  info.DomainCount,
+		"caTrusted":    info.CATrusted,
+	}
+}
+
 // ExitApp 退出程序
 func (a *App) ExitApp() {
 	if a.ctx != nil {

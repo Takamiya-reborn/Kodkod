@@ -1,8 +1,12 @@
-// Kodkod UI: 两个页签 + 定时刷新
+// Kodkod UI: 三个页签 + 定时刷新
 const MAX_POINTS = 60;
+const WINDOW_MS = 60000;
+const GRID_MS = 15000;
+const HOVER_RADIUS = 20; // 悬停判定: 光标到曲线的垂直距离(px)
 
 const state = {
   samples: [],
+  hoverPoints: null, // 最近一帧绘制的两条曲线坐标, 供悬停检测
 };
 
 function fmtRate(v) {
@@ -22,6 +26,7 @@ function el(id) {
   return document.getElementById(id);
 }
 
+// 采样: 每秒推入一个真实样本, 绘制交给 rAF 连续渲染
 async function refreshStats() {
   try {
     const stats = await window.go.ui.App.GetFlowStatistics();
@@ -37,7 +42,6 @@ async function refreshStats() {
     if (state.samples.length > MAX_POINTS) {
       state.samples.shift();
     }
-    drawChart();
   } catch (err) {
     console.error("Failed to refresh flow statistics:", err);
   }
@@ -47,7 +51,10 @@ function drawChart() {
   const canvas = el("chart");
   if (!canvas) return;
   const bounds = canvas.getBoundingClientRect();
-  if (!bounds.width || !bounds.height) return;
+  if (!bounds.width || !bounds.height) {
+    state.hoverPoints = null;
+    return;
+  }
   const ratio = window.devicePixelRatio || 1;
   const width = bounds.width;
   const height = bounds.height;
@@ -66,23 +73,30 @@ function drawChart() {
   };
   const plotWidth = plot.right - plot.left;
   const plotHeight = plot.bottom - plot.top;
-  if (plotWidth <= 0 || plotHeight <= 0) return;
+  if (plotWidth <= 0 || plotHeight <= 0) {
+    state.hoverPoints = null;
+    return;
+  }
 
-  const maxRate = Math.max(900, ...state.samples.map((sample) => Math.max(sample.readRate, sample.writeRate)));
-  const step = niceRateStep(maxRate / 9);
-  const yMax = Math.ceil(maxRate / step) * step;
   const now = Date.now();
-  const firstTime = now - 60000;
-  const timeRange = 60000;
-  const xForTime = (time) => plot.left + ((time - firstTime) / timeRange) * plotWidth;
-  const yForRate = (rate) => plot.bottom - (rate / yMax) * plotHeight;
+  const firstTime = now - WINDOW_MS;
+  const xForTime = (time) => plot.left + ((time - firstTime) / WINDOW_MS) * plotWidth;
+  const yForRate = (rate) => plot.bottom - (rate / chartYMax) * plotHeight;
 
+  // 量程: 向目标值缓动, 60秒内平滑
+  const latest = Math.max(900, ...state.samples.map((sample) => Math.max(sample.readRate, sample.writeRate)));
+  if (!chartYMax) chartYMax = latest;
+  const step = niceRateStep(latest / 9);
+  const target = Math.ceil(latest / step) * step;
+  chartYMax += (target - chartYMax) * 0.08;
+
+  // 横向网格: 固定速率刻度
   ctx.strokeStyle = "#e5e5e5";
   ctx.lineWidth = 1;
   ctx.fillStyle = "#111";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  for (let rate = 0; rate <= yMax; rate += step) {
+  for (let rate = 0; rate <= chartYMax; rate += step) {
     const y = yForRate(rate);
     ctx.beginPath();
     ctx.moveTo(plot.left, y);
@@ -91,28 +105,43 @@ function drawChart() {
     ctx.fillText(fmtRate(rate), plot.left - 10, y);
   }
 
+  // 纵向网格: 对齐墙钟的整15秒刻度, 随窗口连续左移
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  const timeTickCount = 5;
-  for (let i = 0; i < timeTickCount; i++) {
-    const ratio = i / (timeTickCount - 1);
-    const x = plot.left + ratio * plotWidth;
-    const tickTime = firstTime + ratio * timeRange;
+  for (let t = Math.ceil(firstTime / GRID_MS) * GRID_MS; t <= now; t += GRID_MS) {
+    const x = xForTime(t);
     ctx.beginPath();
     ctx.moveTo(x, plot.top);
     ctx.lineTo(x, plot.bottom);
     ctx.stroke();
-    ctx.fillText(fmtTime(tickTime), x, plot.bottom + 8);
+    ctx.fillText(fmtTime(t), x, plot.bottom + 8);
   }
 
-  const samples = state.samples.map((sample) => ({
+  // 样本按真实时间戳定位; 末尾补一个"当前时刻"点, 曲线平滑滑到右缘
+  const visible = state.samples.filter((sample) => sample.time >= firstTime);
+  const last = visible.length ? visible[visible.length - 1] : null;
+  if (last && now - last.time > 200) {
+    visible.push({ time: now, readRate: last.readRate, writeRate: last.writeRate });
+  }
+  const points = visible.map((sample) => ({
     x: xForTime(sample.time),
     readRate: sample.readRate,
     writeRate: sample.writeRate,
   }));
-  drawSeries(ctx, samples, "writeRate", plot, yForRate, "#168fff", "rgba(22,143,255,.15)");
-  drawSeries(ctx, samples, "readRate", plot, yForRate, "#f04f4f", "rgba(240,79,79,.14)");
+
+  // 记录曲线坐标供悬停检测
+  state.hoverPoints = points.length >= 2
+    ? {
+        write: points.map((p) => ({ x: p.x, y: yForRate(p.writeRate) })),
+        read: points.map((p) => ({ x: p.x, y: yForRate(p.readRate) })),
+      }
+    : null;
+
+  drawSeries(ctx, points, "writeRate", plot, yForRate, "#168fff", "rgba(22,143,255,.15)");
+  drawSeries(ctx, points, "readRate", plot, yForRate, "#f04f4f", "rgba(240,79,79,.14)");
 }
+
+let chartYMax = 0;
 
 function niceRateStep(value) {
   const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(value, 1))));
@@ -130,12 +159,8 @@ function fmtTime(value) {
   });
 }
 
-function drawSeries(ctx, samples, key, plot, yForRate, color, fillColor) {
-  if (samples.length < 2) return;
-  const points = samples.map((sample) => ({
-    x: sample.x,
-    y: yForRate(sample[key]),
-  }));
+function drawSeries(ctx, points, key, plot, yForRate, color, fillColor) {
+  if (points.length < 2) return;
 
   ctx.save();
   ctx.beginPath();
@@ -143,16 +168,16 @@ function drawSeries(ctx, samples, key, plot, yForRate, color, fillColor) {
   ctx.clip();
   ctx.beginPath();
   ctx.moveTo(points[0].x, plot.bottom);
-  ctx.lineTo(points[0].x, points[0].y);
-  traceSmoothLine(ctx, points);
+  ctx.lineTo(points[0].x, yForRate(points[0][key]));
+  traceSmoothLine(ctx, points, key, yForRate);
   ctx.lineTo(points[points.length - 1].x, plot.bottom);
   ctx.closePath();
   ctx.fillStyle = fillColor;
   ctx.fill();
 
   ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  traceSmoothLine(ctx, points);
+  ctx.moveTo(points[0].x, yForRate(points[0][key]));
+  traceSmoothLine(ctx, points, key, yForRate);
   ctx.strokeStyle = color;
   ctx.lineWidth = 2.5;
   ctx.lineJoin = "round";
@@ -161,12 +186,13 @@ function drawSeries(ctx, samples, key, plot, yForRate, color, fillColor) {
   ctx.restore();
 }
 
-function traceSmoothLine(ctx, points) {
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[Math.max(0, i - 1)];
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    const p3 = points[Math.min(points.length - 1, i + 2)];
+function traceSmoothLine(ctx, points, key, yForRate) {
+  const pts = points.map((p) => ({ x: p.x, y: yForRate(p[key]) }));
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
     ctx.bezierCurveTo(
       p1.x + (p2.x - p0.x) / 6,
       p1.y + (p2.y - p0.y) / 6,
@@ -176,6 +202,53 @@ function traceSmoothLine(ctx, points) {
       p2.y,
     );
   }
+}
+
+// 悬停图例: 光标接近任一曲线时显示, 并跟随鼠标
+function setupChartHover() {
+  const canvas = el("chart");
+  const legend = document.querySelector(".chart-legend");
+  canvas.addEventListener("mousemove", function (e) {
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const near = nearCurve(state.hoverPoints && state.hoverPoints.write, x, y) ||
+      nearCurve(state.hoverPoints && state.hoverPoints.read, x, y);
+    legend.classList.toggle("visible", near);
+    if (near) placeLegend(legend, x, y, rect);
+  });
+  canvas.addEventListener("mouseleave", function () {
+    legend.classList.remove("visible");
+  });
+}
+
+// 图例定位到光标右下, 越界时翻到左上并夹在画布内
+function placeLegend(legend, x, y, rect) {
+  const pad = 14;
+  const w = legend.offsetWidth;
+  const h = legend.offsetHeight;
+  let left = x + pad;
+  let top = y + pad;
+  if (left + w > rect.width - 4) left = x - pad - w;
+  if (top + h > rect.height - 4) top = y - pad - h;
+  legend.style.left = Math.max(4, left) + "px";
+  legend.style.top = Math.max(4, top) + "px";
+}
+
+// 光标x处对曲线做线性插值, 判断垂直距离
+function nearCurve(pts, x, y) {
+  if (!pts || pts.length < 2) return false;
+  if (x < pts[0].x || x > pts[pts.length - 1].x) return false;
+  for (let i = 0; i < pts.length - 1; i++) {
+    if (x >= pts[i].x && x <= pts[i + 1].x) {
+      const p1 = pts[i];
+      const p2 = pts[i + 1];
+      const t = (x - p1.x) / (p2.x - p1.x || 1);
+      const lineY = p1.y + (p2.y - p1.y) * t;
+      return Math.abs(y - lineY) <= HOVER_RADIUS;
+    }
+  }
+  return false;
 }
 
 function refreshLogs() {
@@ -203,6 +276,22 @@ function refreshLogs() {
   });
 }
 
+// 设置页: 只读信息 + 删除证书入口
+function refreshSettings() {
+  window.go.ui.App.GetSettings().then(function (s) {
+    if (!s) return;
+    el("setting-proxy").textContent = s.proxyAddress || "-";
+    const ca = el("setting-ca");
+    ca.textContent = s.caTrusted ? "已信任" : "未信任";
+    ca.classList.toggle("ok", !!s.caTrusted);
+    ca.classList.toggle("bad", !s.caTrusted);
+    el("setting-domains").textContent = (s.domainCount || 0) + " 个";
+    el("setting-dns").textContent = (s.fallbackDns || []).join(", ");
+  }).catch(function (err) {
+    console.error("Failed to refresh settings:", err);
+  });
+}
+
 // Tab 切换
 function setupTabs() {
   document.querySelectorAll(".tab").forEach(function (tab) {
@@ -212,6 +301,7 @@ function setupTabs() {
       tab.classList.add("active");
       const page = el("page-" + tab.dataset.tab);
       if (page) page.classList.add("active");
+      if (tab.dataset.tab === "settings") refreshSettings();
     });
   });
 }
@@ -219,14 +309,20 @@ function setupTabs() {
 window.addEventListener("load", function () {
   setupTabs();
   setupRemoveCert();
+  setupChartHover();
   const firstTab = document.querySelector(".tab");
   if (firstTab) firstTab.click();
   setInterval(refreshStats, 1000);
   setInterval(refreshLogs, 1000);
+  // 连续渲染: 曲线按真实时间戳平滑左移
+  (function loop() {
+    drawChart();
+    requestAnimationFrame(loop);
+  })();
   window.addEventListener("resize", drawChart);
 });
 
-// 删除证书: 确认后清除信任并退出
+// 删除证书(设置页): 确认后清除信任并退出
 function setupRemoveCert() {
   el("remove-cert").addEventListener("click", function () {
     if (!confirm("将删除 Kodkod CA 证书并退出程序,是否继续?")) return;

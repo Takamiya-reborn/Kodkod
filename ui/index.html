@@ -1,75 +1,137 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'">
-  <title>Kodkod</title>
-  <style>
-    body { font-family: "Segoe UI", Arial, sans-serif; margin: 0; background: #fff; }
-    .tabs { display: flex; justify-content: center; border-bottom: 1px solid #FFACACAC; }
-    .tab { padding: 14px 0; width: 60px; text-align: center; font-size: 18px; cursor: pointer; }
-    .tab.active { border-bottom: 2px solid #4a90d9; color: #4a90d9; }
-    .page { display: none; box-sizing: border-box; padding: 12px; height: calc(100vh - 70px); overflow-y: auto; }
-    .page.active { display: block; }
-    .log-line { font-family: Consolas, monospace; font-size: 12px; margin-bottom: 2px; }
-    .log-line .time { color: #999; margin-right: 6px; }
-    .log-line .level { font-weight: bold; margin-right: 6px; }
-    .log-line.warn .level { color: #d0914a; }
-    .log-line.error .level { color: #d94a4a; }
-    .chart-wrap { position: relative; width: 100%; height: 100%; min-height: 240px; }
-    #chart { display: block; width: 100%; height: 100%; background: #f7f7f7; }
-    .chart-summary { position: absolute; top: 14px; right: 24px; display: grid; gap: 12px; pointer-events: none; }
-    .summary-item { display: grid; gap: 3px; text-align: center; }
-    .summary-item span { color: #168fff; font-size: 13px; }
-    .summary-item strong { color: #168fff; font-size: 22px; font-weight: 400; }
-    .summary-item.down span, .summary-item.down strong { color: #f04f4f; }
-    .chart-legend { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); display: grid; gap: 5px; padding: 7px 12px; background: rgba(255,255,255,.88); border: 1px solid rgba(0,0,0,.06); border-radius: 5px; pointer-events: none; white-space: nowrap; }
-    .legend-item { display: flex; align-items: center; gap: 8px; font-size: 15px; color: #222; }
-    .legend-item strong { font-weight: 400; }
-    .legend-line { width: 16px; height: 2px; background: #168fff; }
-    .legend-line.down { background: #f04f4f; }
-    .tabs { position: relative; }
-    .remove-cert { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); border: none; background: none; color: #999; font-size: 13px; cursor: pointer; padding: 4px 6px; }
-    .remove-cert:hover { color: #d94a4a; }
-  </style>
-</head>
-<body>
-  <div class="tabs">
-    <div class="tab" data-tab="flow">流量</div>
-    <div class="tab" data-tab="logs">日志</div>
-    <button id="remove-cert" class="remove-cert" title="删除CA证书并退出程序">删除证书</button>
-  </div>
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
+    <link rel="stylesheet" href="style.css" />
+    <title>Kodkod</title>
+  </head>
+  <body>
+    <div class="tabs">
+      <div class="tab" data-tab="flow">流量</div>
+      <div class="tab" data-tab="logs">日志</div>
+      <div class="tab" data-tab="settings">设置</div>
+    </div>
 
-  <div class="page" id="page-flow">
-    <div class="chart-wrap">
-      <canvas id="chart" aria-label="上行和下行流量趋势图"></canvas>
-      <div class="chart-summary" aria-live="polite">
-        <div class="summary-item">
-          <span>上行流量</span>
-          <strong id="total-write">0B</strong>
+    <div class="page" id="page-flow">
+      <div class="chart-wrap">
+        <canvas id="chart" aria-label="上行和下行流量趋势图"></canvas>
+        <div class="chart-summary" aria-live="polite">
+          <div class="summary-item">
+            <span>上行流量</span>
+            <strong id="total-write">0B</strong>
+          </div>
+          <div class="summary-item down">
+            <span>下行流量</span>
+            <strong id="total-read">0B</strong>
+          </div>
         </div>
-        <div class="summary-item down">
-          <span>下行流量</span>
-          <strong id="total-read">0B</strong>
-        </div>
-      </div>
-      <div class="chart-legend" aria-live="polite">
-        <div class="legend-item">
-          <span class="legend-line"></span>
-          <span>上行速率 <strong id="rate-write">0B/s</strong></span>
-        </div>
-        <div class="legend-item">
-          <span class="legend-line down"></span>
-          <span>下行速率 <strong id="rate-read">0B/s</strong></span>
+        <div class="chart-legend" aria-live="polite">
+          <div class="legend-item">
+            <span class="legend-line"></span>
+            <span>上行速率 <strong id="rate-write">0B/s</strong></span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-line down"></span>
+            <span>下行速率 <strong id="rate-read">0B/s</strong></span>
+          </div>
         </div>
       </div>
     </div>
-  </div>
 
-  <div class="page" id="page-logs">
-    <div id="log-list"></div>
-  </div>
+    <div class="page" id="page-logs">
+      <div id="log-list"></div>
+    </div>
 
-  <script src="main.js"></script>
-</body>
+    <div class="page" id="page-settings">
+      <div class="settings-section">通用设置</div>
+      <div class="settings-list">
+        <div class="setting-card">
+          <span class="setting-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h12m0 0-3-3m3 3-3 3" />
+              <path d="M20 17H8m0 0 3-3m-3 3 3 3" />
+            </svg>
+          </span>
+          <div class="setting-main">
+            <div class="setting-name">代理地址</div>
+            <div class="setting-desc">本机代理监听地址,流量经此转发</div>
+          </div>
+          <span class="setting-value mono" id="setting-proxy">-</span>
+        </div>
+
+        <div class="setting-card">
+          <span class="setting-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7 2.8v5.4c0 4.3-2.9 7.2-7 8.8-4.1-1.6-7-4.5-7-8.8V5.8L12 3z" />
+              <path d="M9.3 11.8l2 2 3.4-3.6" />
+            </svg>
+          </span>
+          <div class="setting-main">
+            <div class="setting-name">CA证书</div>
+            <div class="setting-desc">本机对 Kodkod CA 的信任状态</div>
+          </div>
+          <span class="setting-value" id="setting-ca">-</span>
+        </div>
+
+        <div class="setting-card">
+          <span class="setting-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18" />
+              <path d="M12 3c2.6 2.5 4 5.6 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.6-4-9s1.4-6.5 4-9z" />
+            </svg>
+          </span>
+          <div class="setting-main">
+            <div class="setting-name">加速域名</div>
+            <div class="setting-desc">命中列表的域名将走加速通道</div>
+          </div>
+          <span class="setting-value" id="setting-domains">-</span>
+        </div>
+
+        <div class="setting-card">
+          <span class="setting-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="4" width="17" height="7" rx="2" />
+              <rect x="3.5" y="13" width="17" height="7" rx="2" />
+              <path d="M7.5 7.5h.01M7.5 16.5h.01" stroke-width="2.2" />
+            </svg>
+          </span>
+          <div class="setting-main">
+            <div class="setting-name">备用DNS</div>
+            <div class="setting-desc">域名解析失败时回退使用</div>
+          </div>
+          <span class="setting-value mono" id="setting-dns">-</span>
+        </div>
+      </div>
+
+      <div class="settings-section">证书管理</div>
+      <div class="settings-list">
+        <button
+          id="remove-cert"
+          class="setting-card danger"
+          title="删除CA证书并退出程序"
+        >
+          <span class="setting-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h16" />
+              <path d="M10 11v6M14 11v6" />
+              <path d="M6 7l1 12.2a1.5 1.5 0 0 0 1.5 1.3h8a1.5 1.5 0 0 0 1.5-1.3L19 7" />
+              <path d="M9.5 7V4.8A1.3 1.3 0 0 1 10.8 3.5h2.4a1.3 1.3 0 0 1 1.3 1.3V7" />
+            </svg>
+          </span>
+          <div class="setting-main">
+            <div class="setting-name">删除证书</div>
+            <div class="setting-desc">删除本机信任的 Kodkod CA 证书并退出程序</div>
+          </div>
+          <span class="setting-arrow">›</span>
+        </button>
+      </div>
+    </div>
+
+    <script src="main.js"></script>
+  </body>
 </html>

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -22,7 +23,7 @@ type Engine struct {
 	gitProxied bool // 已接管git代理
 	cfg        *config.Config
 	resolver   *dns.DomainResolver
-	certs      cert.Service
+	certs      *cert.Service
 	servers    *server.Server
 	statsInst  stats.Stats
 }
@@ -67,6 +68,7 @@ func (e *Engine) Start() error {
 
 	// 证书: 未信任时先试免提权安装(CurrentUser Root),不干净再弹UAC清理
 	certService := &cert.Service{}
+	e.certs = certService
 	if err := certService.Start(); err != nil {
 		log.Warn("cert init failed: %v", err)
 	}
@@ -143,6 +145,30 @@ func (e *Engine) Stop() {
 // StatsSummary 统计
 func (e *Engine) StatsSummary() stats.Statistics {
 	return e.statsInst.GetFlowStatistics()
+}
+
+// SettingsInfo 设置页展示信息
+type SettingsInfo struct {
+	ProxyAddress string
+	FallbackDns  []string
+	DomainCount  int
+	CATrusted    bool
+}
+
+// GetSettingsInfo 获取设置页信息(只读, 供UI展示)
+func (e *Engine) GetSettingsInfo() SettingsInfo {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	info := SettingsInfo{FallbackDns: []string{}}
+	if e.cfg != nil {
+		info.ProxyAddress = fmt.Sprintf("127.0.0.1:%d", e.cfg.HTTPProxyPort)
+		info.FallbackDns = e.cfg.FallbackDns
+		info.DomainCount = len(e.cfg.GetDomainPatterns())
+	}
+	if e.certs != nil {
+		info.CATrusted = e.certs.IsInstalled()
+	}
+	return info
 }
 
 // elevateInstallCert 弹UAC子进程安装证书
