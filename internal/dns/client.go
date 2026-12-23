@@ -2,14 +2,23 @@ package dns
 
 import (
 	"net"
-
-	"github.com/miekg/dns"
 	"sync"
 	"time"
+
+	"github.com/miekg/dns"
+)
+
+// 缓存时长
+// 空结果短缓存,避免解析失败时的请求风暴
+const (
+	dohSuccessTTL = 5 * time.Minute
+	dohEmptyTTL   = 30 * time.Second
+	tcpSuccessTTL = time.Minute
+	tcpEmptyTTL   = 15 * time.Second
 )
 
 // DnsClient 多级解析:DoH+TCP备用
-// L1 进程内 DoH（IP 字面量端点，零依赖）
+// L1 进程内 DoH（IP 字面量端点，零依赖，结果缓存）
 // L2 TCP DNS 备用（TCP 不受 UDP 污染影响）
 type DnsClient struct {
 	mu          sync.Mutex
@@ -48,31 +57,29 @@ func (c *DnsClient) Resolve(domain string, port int) []net.IP {
 	}
 
 	// L1 进程内 DoH
-	dohOK := true
-	for _, qtype := range []uint16{1, 28} {
-		ips, err := dohQuery(domain, qtype)
-		if err != nil {
-			dohOK = false
-			break
-		}
-		add(ips)
-	}
-	if dohOK {
+	add(c.cachedLookup("doh/"+domain,
+		func() []net.IP { return c.dohQueryAll(domain) },
+		dohSuccessTTL, dohEmptyTTL))
+	if len(result) > 0 {
 		return result
 	}
 
 	// L2 TCP DNS 备用
 	for _, server := range c.fallbacks {
-		ips := c.lookup(server, domain)
-		add(ips)
+		key := server.String() + "/" + domain
+		add(c.cachedLookup(key,
+			func() []net.IP {
+				ips, _ := c.lookupCore(server, domain)
+				return ips
+			},
+			tcpSuccessTTL, tcpEmptyTTL))
 	}
 	return result
 }
 
-// lookup TCP备用查询
-func (c *DnsClient) lookup(server *net.UDPAddr, domain string) []net.IP {
-
-	key := server.String() + "/" + domain
+// cachedLookup 带缓存与并发合并的查询
+// 同key查询共享互斥锁,并发请求只发一次
+func (c *DnsClient) cachedLookup(key string, query func() []net.IP, successTTL time.Duration, emptyTTL time.Duration) []net.IP {
 	lock, _ := c.lookupLocks.LoadOrStore(key, &sync.Mutex{})
 	mutex := lock.(*sync.Mutex)
 	mutex.Lock()
@@ -85,14 +92,28 @@ func (c *DnsClient) lookup(server *net.UDPAddr, domain string) []net.IP {
 	}
 	c.mu.Unlock()
 
-	addresses, err := c.lookupCore(server, domain)
-	if err != nil {
-		addresses = nil
+	addresses := query()
+	ttl := successTTL
+	if len(addresses) == 0 {
+		ttl = emptyTTL
 	}
 	c.mu.Lock()
-	c.lookupCache[key] = &lookupEntry{addresses: addresses, expiry: time.Now().Add(time.Minute)}
+	c.lookupCache[key] = &lookupEntry{addresses: addresses, expiry: time.Now().Add(ttl)}
 	c.mu.Unlock()
 	return addresses
+}
+
+// dohQueryAll DoH查询A与AAAA记录
+func (c *DnsClient) dohQueryAll(domain string) []net.IP {
+	result := make([]net.IP, 0)
+	for _, qtype := range []uint16{1, 28} {
+		ips, err := dohQuery(domain, qtype)
+		if err != nil {
+			continue
+		}
+		result = append(result, ips...)
+	}
+	return result
 }
 
 // lookupCore TCP交换
