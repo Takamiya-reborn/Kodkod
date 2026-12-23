@@ -16,6 +16,12 @@ import (
 // ServeHTTP 代理入口
 // CONNECT 走隧道/中间人，absolute-form 走转发，其余 404
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 本机CRL下载: 严格吊销校验的客户端(schannel/Steam等)握手前检查证书CRL,
+	// 分发点指向本机代理端口, 无论请求是否经代理进来都在此直接应答
+	if r.URL.Path == cert.CRLPath && isLocalHost(r.Host) {
+		writeCRL(w, s.certs)
+		return
+	}
 	if r.Method == "CONNECT" {
 		s.handleConnect(w, r)
 		return
@@ -153,7 +159,9 @@ func writePac(w http.ResponseWriter, patterns []*config.DomainPattern) {
 	sb.WriteString("function FindProxyForURL(url, host){\n")
 	sb.WriteString("    var proxy = 'PROXY 127.0.0.1:38457';\n")
 	for _, p := range patterns {
-		sb.WriteString("    if (shExpMatch(host, '" + p.String() + "')) return proxy;\n")
+		sb.WriteString("    if (shExpMatch(host, '")
+		sb.WriteString(p.String())
+		sb.WriteString("')) return proxy;\n")
 	}
 	sb.WriteString("    return 'DIRECT';\n")
 	sb.WriteString("}\n")
@@ -177,4 +185,21 @@ func hostname(host string) string {
 		h = h[:i]
 	}
 	return strings.ToLower(h)
+}
+
+// isLocalHost 判断请求目标是否为本机
+func isLocalHost(host string) bool {
+	h := hostname(host)
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+// writeCRL 应答本机CRL下载
+func writeCRL(w http.ResponseWriter, certs *cert.Service) {
+	raw := certs.CRL()
+	if raw == nil {
+		http.Error(w, "crl unavailable", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/pkix-crl")
+	w.Write(raw)
 }

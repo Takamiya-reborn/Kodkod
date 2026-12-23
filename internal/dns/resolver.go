@@ -45,26 +45,25 @@ func (r *DomainResolver) Load() {
 	}
 }
 
-// Resolve 解析域名，优先返回缓存的IP列表
+// Resolve 解析域名: 探测过滤后按延迟排序返回可用IP
+// 不把测速结果固定进本层缓存: 固定的列表过时后会让传输层长时间拿到死IP
 func (r *DomainResolver) Resolve(domain string, port int) []net.IP {
 	key := domain + ":" + itoa(port)
-	r.mu.Lock()
-	cached, ok := r.endpoints[key]
-	r.mu.Unlock()
-	if ok && len(cached) > 0 {
-		return cached
-	}
-	// 新端点：记录并持久化
 	r.mu.Lock()
 	_, existed := r.endpoints[key]
 	if !existed {
 		r.endpoints[key] = nil
-		r.mu.Unlock()
-		r.persist()
-		r.mu.Lock()
 	}
 	r.mu.Unlock()
+	if !existed {
+		r.persist()
+	}
 	return r.service.GetAddresses(domain, port)
+}
+
+// Invalidate 清空测速缓存(传输层候选全部失败时调用, 下次解析重新探测)
+func (r *DomainResolver) Invalidate() {
+	r.service.Invalidate()
 }
 
 // persist 保存端点到磁盘

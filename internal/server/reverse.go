@@ -55,7 +55,7 @@ func (s *Server) forwardWithTracker(w http.ResponseWriter, r *http.Request, cfg 
 		FlushInterval: -1, // 流式响应实时透传(git clone等)
 		Transport:     flowTransport{transport: transportFor(cfg, s.resolver), tracker: tracker},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			log.Error("forward error: %v", err)
+			logForwardError(r, err)
 			// 未写出响应时回502,避免客户端连接重置
 			if t, ok := w.(*trackedWriter); ok && !t.wrote {
 				http.Error(t.ResponseWriter, "bad gateway", http.StatusBadGateway)
@@ -63,6 +63,20 @@ func (s *Server) forwardWithTracker(w http.ResponseWriter, r *http.Request, cfg 
 		},
 	}
 	proxy.ServeHTTP(tw, r)
+}
+
+// logForwardError 转发错误分级记录
+// 客户端主动断开与浏览器探测域名(.invalid)属正常噪音, 降为debug, 避免日志页吓人
+func logForwardError(r *http.Request, err error) {
+	if r != nil && r.Context().Err() != nil {
+		log.Debug("forward canceled: %s %s", r.Method, r.Host)
+		return
+	}
+	if r != nil && strings.HasSuffix(hostname(r.Host), ".invalid") {
+		log.Debug("forward probe rejected: %s", r.Host)
+		return
+	}
+	log.Error("forward error: %v", err)
 }
 
 // trackedWriter 记录响应是否已写出(错误时决定能否回502)

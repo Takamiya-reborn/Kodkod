@@ -6,12 +6,14 @@ import (
 	"net"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // Options 配置选项
 type Options struct {
 	HTTPProxyPort int
 	FallbackDns   []string
+	HostsDomains  []string
 	DomainConfigs []*DomainConfigEntry
 }
 
@@ -19,6 +21,13 @@ type Options struct {
 type DomainConfigEntry struct {
 	Pattern *DomainPattern
 	Config  *DomainConfig
+	Group   string // 所属配置族(来源文件名, 主配置为空)
+}
+
+// DomainGroup 域名族统计(设置页按族展示)
+type DomainGroup struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
 }
 
 // netEndpoint 网络端点
@@ -96,15 +105,21 @@ func stripJSONComments(data []byte) []byte {
 
 // Load 加载配置：embedded appsettings 为默认
 func Load(appsettings fs.FS) (*Options, error) {
-	files := make([][]byte, 0)
+	type configFile struct {
+		group string
+		data  []byte
+	}
+	files := make([]configFile, 0)
 	if mainData, err := fs.ReadFile(appsettings, "appsettings.json"); err == nil {
-		files = append(files, mainData)
+		files = append(files, configFile{group: "", data: mainData})
 	}
 	if names, err := fs.Glob(appsettings, "appsettings.*.json"); err == nil {
 		sort.Strings(names)
 		for _, name := range names {
 			if subData, err := fs.ReadFile(appsettings, name); err == nil {
-				files = append(files, subData)
+				// 族名取自文件名: appsettings.<group>.json
+				group := strings.TrimPrefix(strings.TrimSuffix(name, ".json"), "appsettings.")
+				files = append(files, configFile{group: group, data: subData})
 			}
 		}
 	}
@@ -116,19 +131,20 @@ func Load(appsettings fs.FS) (*Options, error) {
 			"114.114.114.114:53",
 		},
 	}
-	for _, data := range files {
-		mergeInto(options, data)
+	for _, file := range files {
+		mergeInto(options, file.data, file.group)
 	}
 	return options, nil
 }
 
 // mergeInto 合并 JSON 配置到 options（支持注释）
-func mergeInto(options *Options, data []byte) {
+func mergeInto(options *Options, data []byte, group string) {
 	cleaned := stripJSONComments(data)
 	var root struct {
 		FastGithub struct {
 			HTTPProxyPort int      `json:"HttpProxyPort"`
-		FallbackDns   []string `json:"FallbackDns"`
+			FallbackDns   []string `json:"FallbackDns"`
+			HostsDomains  []string `json:"HostsDomains"`
 		} `json:"FastGithub"`
 	}
 	if err := json.Unmarshal(cleaned, &root); err == nil {
@@ -138,12 +154,15 @@ func mergeInto(options *Options, data []byte) {
 		if len(root.FastGithub.FallbackDns) > 0 {
 			options.FallbackDns = root.FastGithub.FallbackDns
 		}
+		if len(root.FastGithub.HostsDomains) > 0 {
+			options.HostsDomains = append(options.HostsDomains, root.FastGithub.HostsDomains...)
+		}
 	}
-	mergeDomainConfigs(options, cleaned)
+	mergeDomainConfigs(options, cleaned, group)
 }
 
 // mergeDomainConfigs 合并所有域名配置
-func mergeDomainConfigs(options *Options, data []byte) {
+func mergeDomainConfigs(options *Options, data []byte, group string) {
 	var domains struct {
 		FastGithub struct {
 			DomainConfigs map[string]DomainConfig `json:"DomainConfigs"`
@@ -151,22 +170,24 @@ func mergeDomainConfigs(options *Options, data []byte) {
 	}
 	if err := json.Unmarshal(data, &domains); err == nil {
 		for pattern, cfg := range domains.FastGithub.DomainConfigs {
-			mergeDomainConfig(options, pattern, cfg)
+			mergeDomainConfig(options, pattern, cfg, group)
 		}
 	}
 }
 
 // mergeDomainConfig 合并单个域名配置
-func mergeDomainConfig(options *Options, pattern string, cfg DomainConfig) {
+func mergeDomainConfig(options *Options, pattern string, cfg DomainConfig, group string) {
 	for _, entry := range options.DomainConfigs {
 		if entry.Pattern.String() == pattern {
 			entry.Config = &cfg
+			entry.Group = group
 			return
 		}
 	}
 	options.DomainConfigs = append(options.DomainConfigs, &DomainConfigEntry{
 		Pattern: NewDomainPattern(pattern),
 		Config:  &cfg,
+		Group:   group,
 	})
 }
 
@@ -178,6 +199,7 @@ func (o *Options) Build() *Config {
 	return &Config{
 		HTTPProxyPort: o.HTTPProxyPort,
 		FallbackDns:   o.FallbackDns,
+		HostsDomains:  o.HostsDomains,
 		entries:       o.DomainConfigs,
 		cache:         make(map[string]*DomainConfigEntry),
 	}
@@ -187,8 +209,28 @@ func (o *Options) Build() *Config {
 type Config struct {
 	HTTPProxyPort int
 	FallbackDns   []string
+	HostsDomains  []string
 	entries       []*DomainConfigEntry
 	cache         map[string]*DomainConfigEntry
+}
+
+// ClientHostsDomains 可写入hosts的域名清单
+// hosts不支持通配符, 过滤掉带*的; 且必须命中转发配置, 否则443反代无法承接
+func (c *Config) ClientHostsDomains() []string {
+	out := make([]string, 0, len(c.HostsDomains))
+	seen := make(map[string]bool)
+	for _, domain := range c.HostsDomains {
+		domain = strings.ToLower(strings.TrimSpace(domain))
+		if domain == "" || strings.Contains(domain, "*") || seen[domain] {
+			continue
+		}
+		if _, ok := c.TryGetDomainConfig(domain); !ok {
+			continue
+		}
+		seen[domain] = true
+		out = append(out, domain)
+	}
+	return out
 }
 
 // IsMatch 判断域名是否命中配置
@@ -227,6 +269,27 @@ func (c *Config) GetDomainPatterns() []*DomainPattern {
 		patterns = append(patterns, entry.Pattern)
 	}
 	return patterns
+}
+
+// GetDomainGroups 按配置族聚合统计(族名→域名数, 按族名字母序)
+// 主配置条目归入"内置"
+func (c *Config) GetDomainGroups() []DomainGroup {
+	counts := make(map[string]int)
+	for _, entry := range c.entries {
+		name := entry.Group
+		if name == "" {
+			name = "内置"
+		}
+		counts[name]++
+	}
+	groups := make([]DomainGroup, 0, len(counts))
+	for name, count := range counts {
+		groups = append(groups, DomainGroup{Name: name, Count: count})
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		return groups[i].Name < groups[j].Name
+	})
+	return groups
 }
 
 // GetFallbackEndpoints 解析备用DNS端点

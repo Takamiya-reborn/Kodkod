@@ -9,6 +9,7 @@ import (
 
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/engine"
+	"github.com/Takamiya-reborn/kodkod/internal/hosts"
 	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/Takamiya-reborn/kodkod/internal/sysnet"
 	"github.com/Takamiya-reborn/kodkod/internal/ui"
@@ -52,13 +53,40 @@ func main() {
 			os.Exit(0)
 		}
 		os.Exit(1)
+	case "uninstall-cert":
+		// 提权子进程: 删除两个Root存储中的CA并清理磁盘文件
+		cert.RemoveCA("Kodkod")
+		cert.RemoveCAFiles()
+		os.Exit(0)
+	case "hosts-accelerate":
+		// 提权子进程: 写hosts接管块(持久落盘, 不随退出清理)→刷新DNS缓存→退出
+		domains := os.Args[2:]
+		if len(domains) == 0 {
+			os.Exit(1)
+		}
+		if err := hosts.RunChild(domains); err != nil {
+			fmt.Fprintf(os.Stderr, "hosts takeover child failed: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case "hosts-remove":
+		// 提权子进程: 清除hosts接管块(手动清理入口)→刷新DNS缓存
+		if err := hosts.RunRemoveChild(); err != nil {
+			fmt.Fprintln(os.Stderr, "hosts清理失败:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	case "uninstall":
 		cert.RemoveCA("Kodkod")
 		sysnet.Restore()
 		sysnet.RestoreGitProxy()
+		if err := hosts.Remove(); err != nil {
+			fmt.Fprintln(os.Stderr, "hosts清理失败(需要管理员权限):", err)
+		} else {
+			hosts.FlushDns()
+		}
 		return
 	}
-	println("after uninstall branch")
 	// 单例锁: 双开会误报Clash冲突且退出时互相踩掉代理设置
 	ok, releaseMutex := acquireSingleInstance()
 	if !ok {

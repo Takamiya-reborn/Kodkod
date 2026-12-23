@@ -11,9 +11,16 @@ import (
 	"path/filepath"
 	"math/big"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 )
+
+// CRLPath 本机CRL下载路径(与证书分发点URL一致)
+const CRLPath = "/kodkod.crl"
+
+// defaultCRLPort CRL分发点默认端口(HTTP代理端口)
+const defaultCRLPort = 38457
 
 // Service CA证书服务(纯内存, 零文件)
 type Service struct {
@@ -21,6 +28,17 @@ type Service struct {
 	caCert     *x509.Certificate
 	caKey      *rsa.PrivateKey
 	serverPool sync.Map
+	crlPort    int    // CRL分发点端口(启动时由引擎按实际代理端口设置)
+	crlBytes   []byte // CA签发的空CRL(DER, 懒生成缓存)
+}
+
+// SetCRLPort 设置CRL分发点端口(须在任何证书颁发前调用)
+func (s *Service) SetCRLPort(port int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if port > 0 {
+		s.crlPort = port
+	}
 }
 
 // Start 加载(LOCALAPPDATA)或生成CA
@@ -86,6 +104,12 @@ func (s *Service) GetOrCreateServerCert(domain string) (tls.Certificate, error) 
 		notAfter = caCert.NotAfter
 	}
 	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+	// CRL分发点指向本机代理端口: schannel等客户端对无吊销信息的证书
+	// 会做硬性吊销检查并直接拒绝握手(Steam客户端因此离线)
+	crlPort := s.crlPort
+	if crlPort <= 0 {
+		crlPort = defaultCRLPort
+	}
 	template := &x509.Certificate{
 		SerialNumber:          randomSerial(),
 		Subject:               pkix.Name{CommonName: domain},
@@ -96,6 +120,7 @@ func (s *Service) GetOrCreateServerCert(domain string) (tls.Certificate, error) 
 		BasicConstraintsValid: true,
 		IPAddresses:           ips,
 		DNSNames:              []string{domain},
+		CRLDistributionPoints: []string{"http://127.0.0.1:" + strconv.Itoa(crlPort) + CRLPath},
 	}
 	raw, err := x509.CreateCertificate(rand.Reader, template, caCert, &key.PublicKey, caKey)
 	if err != nil {
@@ -120,6 +145,31 @@ func (s *Service) RawCA() []byte {
 		return nil
 	}
 	return s.caCert.Raw
+}
+
+// CRL 返回CA签发的空吊销列表(DER编码)
+// 严格校验吊销状态的客户端(schannel/Steam等)下载CRL确认"未吊销"后才会放行握手
+func (s *Service) CRL() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.crlBytes != nil {
+		return s.crlBytes
+	}
+	if s.caCert == nil || s.caKey == nil {
+		return nil
+	}
+	now := time.Now()
+	template := &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now,
+		NextUpdate: now.AddDate(0, 0, 7),
+	}
+	raw, err := x509.CreateRevocationList(rand.Reader, template, s.caCert, s.caKey)
+	if err != nil {
+		return nil
+	}
+	s.crlBytes = raw
+	return raw
 }
 
 // pemEncode PEM编码
@@ -147,6 +197,26 @@ func RemoveCAFiles() {
 	caDir := AppDataCertDir()
 	os.Remove(filepath.Join(caDir, "kodkod.crt"))
 	os.Remove(filepath.Join(caDir, "kodkod.key"))
+}
+
+// SaveToDisk 把内存中的CA写回磁盘文件
+// 手动重装时提权子进程依赖磁盘文件加载CA
+func (s *Service) SaveToDisk() error {
+	s.mu.Lock()
+	ca, key := s.caCert, s.caKey
+	s.mu.Unlock()
+	if ca == nil || key == nil {
+		return os.ErrNotExist
+	}
+	dir := AppDataCertDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	return WriteCA(
+		filepath.Join(dir, "kodkod.crt"),
+		filepath.Join(dir, "kodkod.key"),
+		ca, key,
+	)
 }
 
 // LoadCA 从磁盘加载CA

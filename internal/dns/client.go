@@ -103,14 +103,22 @@ func (c *DnsClient) cachedLookup(key string, query func() []net.IP, successTTL t
 	return addresses
 }
 
-// dohQueryAll DoH查询A与AAAA记录
+// dohQueryAll DoH查询A与AAAA记录(两类记录并行, 免得缓存过期时首请求串行等两轮)
 func (c *DnsClient) dohQueryAll(domain string) []net.IP {
+	results := make([][]net.IP, 2)
+	var wg sync.WaitGroup
+	for i, qtype := range []uint16{1, 28} {
+		wg.Add(1)
+		go func(idx int, qt uint16) {
+			defer wg.Done()
+			if ips, err := dohQuery(domain, qt); err == nil {
+				results[idx] = ips
+			}
+		}(i, qtype)
+	}
+	wg.Wait()
 	result := make([]net.IP, 0)
-	for _, qtype := range []uint16{1, 28} {
-		ips, err := dohQuery(domain, qtype)
-		if err != nil {
-			continue
-		}
+	for _, ips := range results {
 		result = append(result, ips...)
 	}
 	return result

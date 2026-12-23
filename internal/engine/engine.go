@@ -9,6 +9,7 @@ import (
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/config"
 	"github.com/Takamiya-reborn/kodkod/internal/dns"
+	"github.com/Takamiya-reborn/kodkod/internal/hosts"
 	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/Takamiya-reborn/kodkod/internal/server"
 	"github.com/Takamiya-reborn/kodkod/internal/stats"
@@ -17,15 +18,16 @@ import (
 
 // Engine 引擎生命周期
 type Engine struct {
-	mu         sync.Mutex
-	running    bool
-	tookOver   bool // 已接管系统代理(panic路径Stop时据此决定是否恢复)
-	gitProxied bool // 已接管git代理
-	cfg        *config.Config
-	resolver   *dns.DomainResolver
-	certs      *cert.Service
-	servers    *server.Server
-	statsInst  stats.Stats
+	mu          sync.Mutex
+	running     bool
+	tookOver    bool // 已接管系统代理(panic路径Stop时据此决定是否恢复)
+	gitProxied  bool // 已接管git代理
+	cfg         *config.Config
+	resolver    *dns.DomainResolver
+	certs       *cert.Service
+	servers     *server.Server
+	statsInst   stats.Stats
+	hostsActive bool // 已接管客户端流量(hosts+443)
 }
 
 // New 引擎构造
@@ -68,6 +70,8 @@ func (e *Engine) Start() error {
 
 	// 证书: 未信任时先试免提权安装(CurrentUser Root),不干净再弹UAC清理
 	certService := &cert.Service{}
+	// CRL分发点指向本机代理端口, 须在任何证书颁发前设置
+	certService.SetCRLPort(e.cfg.HTTPProxyPort)
 	e.certs = certService
 	if err := certService.Start(); err != nil {
 		log.Warn("cert init failed: %v", err)
@@ -101,7 +105,44 @@ func (e *Engine) Start() error {
 	// 代理服务器
 	e.servers = server.Start(e.cfg.HTTPProxyPort, e.cfg, certService, e.resolver, &e.statsInst)
 	e.running = true
+
+	// 客户端接管: hosts重定向+443直连TLS, 覆盖不读系统代理的客户端流量
+	go e.ensureClientTakeover()
 	return nil
+}
+
+// ensureClientTakeover 接管客户端流量
+// 先443监听成功再写hosts; 接管块持久落盘(同CA证书策略, 不随退出清理),
+// 块内容不变时启动免提权, 清理走设置页手动入口或uninstall
+func (e *Engine) ensureClientTakeover() {
+	domains := e.cfg.ClientHostsDomains()
+	if len(domains) == 0 {
+		log.Info("client takeover skipped: no hosts domains")
+		return
+	}
+	if !e.servers.ListenDirect(443) {
+		return
+	}
+	e.mu.Lock()
+	e.hostsActive = true
+	e.mu.Unlock()
+	if hosts.IsApplied(domains) {
+		log.Info("client takeover active (hosts+443): %d domains", len(domains))
+		return
+	}
+	if err := hosts.ElevateAccelerate(domains); err != nil {
+		log.Warn("client takeover skipped: %v", err)
+		return
+	}
+	// 等子进程确认写入完成(覆盖UAC确认耗时)
+	for i := 0; i < 60; i++ {
+		time.Sleep(500 * time.Millisecond)
+		if hosts.IsApplied(domains) {
+			log.Info("client takeover active (hosts+443): %d domains", len(domains))
+			return
+		}
+	}
+	log.Warn("client takeover not confirmed: UAC未确认或hosts写入失败, 仅代理模式生效")
 }
 
 // waitCAInstalled 后台等待UAC安装完成并报告结果
@@ -152,18 +193,57 @@ type SettingsInfo struct {
 	ProxyAddress string
 	FallbackDns  []string
 	DomainCount  int
+	DomainGroups []config.DomainGroup
 	CATrusted    bool
+}
+
+// SaveCA 把当前CA写回磁盘(手动重装前调用, 供提权子进程加载)
+func (e *Engine) SaveCA() bool {
+	e.mu.Lock()
+	certService := e.certs
+	e.mu.Unlock()
+	if certService == nil {
+		return false
+	}
+	return certService.SaveToDisk() == nil
+}
+
+// IsCATrusted 查询当前CA信任状态(删除确认轮询用)
+func (e *Engine) IsCATrusted() bool {
+	e.mu.Lock()
+	certService := e.certs
+	e.mu.Unlock()
+	if certService == nil {
+		return false
+	}
+	return certService.IsInstalled()
+}
+
+// ReinstallCA 手动重装CA(免提权装CurrentUser, 提权装LocalMachine由子命令负责)
+// 返回安装后是否已受信任
+func (e *Engine) ReinstallCA() bool {
+	e.mu.Lock()
+	certService := e.certs
+	e.mu.Unlock()
+	if certService == nil {
+		return false
+	}
+	if err := certService.InstallCA(); err != nil {
+		return false
+	}
+	return certService.IsInstalled()
 }
 
 // GetSettingsInfo 获取设置页信息(只读, 供UI展示)
 func (e *Engine) GetSettingsInfo() SettingsInfo {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	info := SettingsInfo{FallbackDns: []string{}}
+	info := SettingsInfo{FallbackDns: []string{}, DomainGroups: []config.DomainGroup{}}
 	if e.cfg != nil {
 		info.ProxyAddress = fmt.Sprintf("127.0.0.1:%d", e.cfg.HTTPProxyPort)
 		info.FallbackDns = e.cfg.FallbackDns
 		info.DomainCount = len(e.cfg.GetDomainPatterns())
+		info.DomainGroups = e.cfg.GetDomainGroups()
 	}
 	if e.certs != nil {
 		info.CATrusted = e.certs.IsInstalled()

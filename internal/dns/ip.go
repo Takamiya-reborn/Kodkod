@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"crypto/tls"
 	"net"
 	"sync"
 	"time"
@@ -44,7 +45,7 @@ func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 		wg.Add(1)
 		go func(idx int, a net.IP) {
 			defer wg.Done()
-			results[idx] = item{idx, s.measure(a, port)}
+			results[idx] = item{idx, s.measure(a, domain, port)}
 		}(i, addr)
 	}
 	wg.Wait()
@@ -54,6 +55,11 @@ func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 		if r.elapsed < maxDuration {
 			live = append(live, r)
 		}
+	}
+	if len(live) == 0 {
+		// 测速全挂不代表拨号全挂(测速握手与实际转发路径不同),
+		// 保底返回原始候选, 由传输层逐个尝试并记忆死IP
+		return addresses
 	}
 	for i := 1; i < len(live); i++ {
 		for j := i; j > 0 && live[j].elapsed < live[j-1].elapsed; j-- {
@@ -67,11 +73,20 @@ func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 	return sorted
 }
 
+// Invalidate 清空延迟缓存, 下次解析重新测速
+func (s *IPAddressService) Invalidate() {
+	s.mu.Lock()
+	s.elapsed = make(map[string]*elapsedEntry)
+	s.mu.Unlock()
+}
+
 // maxDuration 无穷大时间
 var maxDuration = time.Duration(1<<63 - 1)
 
-// measure 测量到指定IP的延迟
-func (s *IPAddressService) measure(addr net.IP, port int) time.Duration {
+// measure 测量到指定IP的可用性
+// 443端口做真实TLS握手: 存在TCP可连但TLS挂死的黑洞边缘,
+// 只测TCP会把它们放进候选列表, 拖垮每个请求
+func (s *IPAddressService) measure(addr net.IP, domain string, port int) time.Duration {
 	key := addr.String() + ":" + itoa(port)
 	s.mu.Lock()
 	if cached, ok := s.elapsed[key]; ok && time.Now().Before(cached.expiry) {
@@ -79,16 +94,35 @@ func (s *IPAddressService) measure(addr net.IP, port int) time.Duration {
 		return cached.elapsed
 	}
 	s.mu.Unlock()
-	// TCP 连接测试
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(addr.String(), itoa(port)), 5*time.Second)
 	elapsed := time.Since(start)
-	entry := &elapsedEntry{elapsed: elapsed, expiry: time.Now().Add(5 * time.Minute)}
+	entry := &elapsedEntry{expiry: time.Now().Add(5 * time.Minute)}
 	if err != nil {
 		entry.elapsed = maxDuration
 		entry.expiry = time.Now().Add(1 * time.Minute)
 	} else {
-		conn.Close()
+		if port == 443 {
+			// 握手必须有deadline: 存在TCP可连但收到ClientHello后挂死的黑洞边缘,
+			// 不限时会拖住整个测速(此前api冷启动23秒的元凶之一)
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			tlsConn := tls.Client(conn, &tls.Config{
+				ServerName:         domain,
+				InsecureSkipVerify: true,
+			})
+			hsErr := tlsConn.Handshake()
+			elapsed = time.Since(start)
+			conn.Close()
+			if hsErr != nil {
+				entry.elapsed = maxDuration
+				entry.expiry = time.Now().Add(1 * time.Minute)
+			} else {
+				entry.elapsed = elapsed
+			}
+		} else {
+			entry.elapsed = elapsed
+			conn.Close()
+		}
 	}
 	s.mu.Lock()
 	s.elapsed[key] = entry

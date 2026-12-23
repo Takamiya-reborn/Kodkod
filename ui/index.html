@@ -75,46 +75,69 @@
             <div class="setting-desc">本机对 Kodkod CA 的信任状态</div>
           </div>
           <span class="setting-value" id="setting-ca">-</span>
+          <button id="install-cert" class="setting-action hidden" title="重新安装CA证书(需管理员确认)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 4v9.5" />
+              <path d="m8 10 4 4 4-4" />
+              <path d="M5 19.5h14" />
+            </svg>
+          </button>
+          <span class="setting-progress hidden" id="install-progress"></span>
         </div>
 
-        <div class="setting-card">
-          <span class="setting-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M3 12h18" />
-              <path d="M12 3c2.6 2.5 4 5.6 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.6-4-9s1.4-6.5 4-9z" />
-            </svg>
-          </span>
-          <div class="setting-main">
-            <div class="setting-name">加速域名</div>
-            <div class="setting-desc">命中列表的域名将走加速通道</div>
+        <div class="setting-group">
+          <div class="setting-card expandable" id="setting-domains-card">
+            <span class="setting-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M3 12h18" />
+                <path d="M12 3c2.6 2.5 4 5.6 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.6-4-9s1.4-6.5 4-9z" />
+              </svg>
+            </span>
+            <div class="setting-main">
+              <div class="setting-name">加速域名</div>
+              <div class="setting-desc">命中列表的域名将走加速通道</div>
+            </div>
+            <span class="setting-value" id="setting-domains">-</span>
+            <span class="setting-chevron">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </span>
           </div>
-          <span class="setting-value" id="setting-domains">-</span>
+          <div class="setting-detail" id="domains-detail">
+            <div class="setting-detail-inner" id="domains-detail-list"></div>
+          </div>
         </div>
 
-        <div class="setting-card">
-          <span class="setting-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3.5" y="4" width="17" height="7" rx="2" />
-              <rect x="3.5" y="13" width="17" height="7" rx="2" />
-              <path d="M7.5 7.5h.01M7.5 16.5h.01" stroke-width="2.2" />
-            </svg>
-          </span>
-          <div class="setting-main">
-            <div class="setting-name">备用DNS</div>
-            <div class="setting-desc">域名解析失败时回退使用</div>
+        <div class="setting-group">
+          <div class="setting-card expandable" id="setting-dns-card">
+            <span class="setting-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3.5" y="4" width="17" height="7" rx="2" />
+                <rect x="3.5" y="13" width="17" height="7" rx="2" />
+                <path d="M7.5 7.5h.01M7.5 16.5h.01" stroke-width="2.2" />
+              </svg>
+            </span>
+            <div class="setting-main">
+              <div class="setting-name">备用DNS</div>
+              <div class="setting-desc">域名解析失败时回退使用</div>
+            </div>
+            <span class="setting-chevron">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </span>
           </div>
-          <span class="setting-value mono" id="setting-dns">-</span>
+          <div class="setting-detail" id="dns-detail">
+            <div class="setting-detail-inner" id="dns-detail-list"></div>
+          </div>
         </div>
       </div>
 
       <div class="settings-section">证书管理</div>
       <div class="settings-list">
-        <button
-          id="remove-cert"
-          class="setting-card danger"
-          title="删除CA证书并退出程序"
-        >
+        <div class="setting-card danger" title="删除CA证书并退出程序">
           <span class="setting-icon">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4 7h16" />
@@ -125,10 +148,49 @@
           </span>
           <div class="setting-main">
             <div class="setting-name">删除证书</div>
-            <div class="setting-desc">删除本机信任的 Kodkod CA 证书并退出程序</div>
+            <div class="setting-desc">删除本机信任的 Kodkod CA 证书(下次启动自动重装)</div>
           </div>
-          <span class="setting-arrow">›</span>
-        </button>
+          <button id="remove-cert" class="setting-action danger" title="删除本机信任的CA证书">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h16" />
+              <path d="M10 11v6M14 11v6" />
+              <path d="M6 7l1 12.2a1.5 1.5 0 0 0 1.5 1.3h8a1.5 1.5 0 0 0 1.5-1.3L19 7" />
+              <path d="M9.5 7V4.8A1.3 1.3 0 0 1 10.8 3.5h2.4a1.3 1.3 0 0 1 1.3 1.3V7" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-section">hosts 接管</div>
+      <div class="settings-list">
+        <div class="setting-card danger" title="清除写入系统 hosts 的接管块">
+          <span class="setting-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" />
+              <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />
+            </svg>
+          </span>
+          <div class="setting-main">
+            <div class="setting-name">清理 hosts 接管</div>
+            <div class="setting-desc">清除系统 hosts 中持久写入的域名接管块(需管理员确认)</div>
+          </div>
+          <span class="setting-actions">
+            <button id="open-hosts-folder" class="setting-action" title="打开 hosts 文件位置">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 6a1.5 1.5 0 0 1 1.5-1.5h3.6a1.5 1.5 0 0 1 1.2.6l.9 1.2h7.3A1.5 1.5 0 0 1 20 7.8V18a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z" />
+              </svg>
+            </button>
+            <button id="remove-hosts" class="setting-action danger" title="清除 hosts 接管块(需管理员确认)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <g transform="rotate(45 12 12)">
+                  <path d="M12 3v6" />
+                  <path d="M10.5 9h3l1.5 4h-6z" />
+                  <path d="M10 13v4M12 13v4.5M14 13v4" />
+                </g>
+              </svg>
+            </button>
+          </span>
+        </div>
       </div>
     </div>
 

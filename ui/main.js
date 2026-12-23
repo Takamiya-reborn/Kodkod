@@ -278,7 +278,7 @@ function refreshLogs() {
     container.innerHTML = "";
     for (const line of logs) {
       const div = document.createElement("div");
-      div.className = "log-line " + (line.level === "WARNING" ? "warn" : (line.level === "ERROR" ? "error" : ""));
+      div.className = "log-line " + (line.level === "WARNING" ? "warn" : (line.level === "ERROR" ? "error" : (line.level === "DEBUG" ? "debug" : "")));
       const time = document.createElement("span");
       time.className = "time";
       time.textContent = line.time;
@@ -305,10 +305,62 @@ function refreshSettings() {
     ca.textContent = s.caTrusted ? "已信任" : "未信任";
     ca.classList.toggle("ok", !!s.caTrusted);
     ca.classList.toggle("bad", !s.caTrusted);
+    // 未信任时才显示重装按钮
+    el("install-cert").classList.toggle("hidden", !!s.caTrusted);
     el("setting-domains").textContent = (s.domainCount || 0) + " 个";
-    el("setting-dns").textContent = (s.fallbackDns || []).join(", ");
+    fillDetailList("dns-detail-list", s.fallbackDns || []);
+    fillDomainGroups(s.domainGroups || []);
   }).catch(function (err) {
     console.error("Failed to refresh settings:", err);
+  });
+}
+
+// 域名族面板: 每族一行(族名 + 数量)
+function fillDomainGroups(groups) {
+  const detail = el("domains-detail-list");
+  detail.innerHTML = "";
+  groups.forEach(function (group) {
+    const name = group.name !== undefined ? group.name : group.Name;
+    const count = group.count !== undefined ? group.count : group.Count;
+    const row = document.createElement("div");
+    row.className = "group-row";
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "group-name";
+    nameSpan.textContent = name;
+    const countSpan = document.createElement("span");
+    countSpan.className = "group-count";
+    countSpan.textContent = count + " 个";
+    row.appendChild(nameSpan);
+    row.appendChild(countSpan);
+    detail.appendChild(row);
+  });
+}
+
+// 详情面板: 逐行填充(带序号)
+function fillDetailList(containerId, items) {
+  const detail = el(containerId);
+  detail.innerHTML = "";
+  (items || []).forEach(function (item, i) {
+    const row = document.createElement("div");
+    row.className = "detail-row";
+    const idx = document.createElement("span");
+    idx.className = "detail-index";
+    idx.textContent = String(i + 1).padStart(2, "0");
+    const val = document.createElement("span");
+    val.textContent = item;
+    row.appendChild(idx);
+    row.appendChild(val);
+    detail.appendChild(row);
+  });
+}
+
+// 可展开卡片: 点击开/合
+function setupExpandableCard(cardId, detailId) {
+  el(cardId).addEventListener("click", function () {
+    const card = el(cardId);
+    const detail = el(detailId);
+    const open = card.classList.toggle("open");
+    detail.classList.toggle("open", open);
   });
 }
 
@@ -329,6 +381,11 @@ function setupTabs() {
 window.addEventListener("load", function () {
   setupTabs();
   setupRemoveCert();
+  setupRemoveHosts();
+  setupOpenHostsFolder();
+  setupInstallCert();
+  setupExpandableCard("setting-dns-card", "dns-detail");
+  setupExpandableCard("setting-domains-card", "domains-detail");
   setupChartHover();
   const firstTab = document.querySelector(".tab");
   if (firstTab) firstTab.click();
@@ -342,12 +399,67 @@ window.addEventListener("load", function () {
   window.addEventListener("resize", drawChart);
 });
 
-// 删除证书(设置页): 确认后清除信任并退出
+// 删除证书(设置页): 确认后清除信任, 程序继续运行
 function setupRemoveCert() {
   el("remove-cert").addEventListener("click", function () {
-    if (!confirm("将删除 Kodkod CA 证书并退出程序,是否继续?")) return;
-    window.go.ui.App.RemoveCertificate().catch(function (err) {
+    if (!confirm("将删除本机信任的 Kodkod CA 证书(MITM将不可用,下次启动自动重装),是否继续?")) return;
+    window.go.ui.App.RemoveCertificate().then(function () {
+      refreshSettings();
+    }).catch(function (err) {
       console.error("Failed to remove certificate:", err);
+    });
+  });
+}
+
+// 清理hosts接管(设置页): 确认后提权清除接管块
+function setupRemoveHosts() {
+  el("remove-hosts").addEventListener("click", function () {
+    if (!confirm("将清除系统 hosts 中写入的域名接管块,清除后客户端接管失效(仅代理模式生效),是否继续?")) return;
+    window.go.ui.App.RemoveHostsTakeover().catch(function (err) {
+      console.error("Failed to remove hosts takeover:", err);
+    });
+  });
+}
+
+// 打开hosts文件位置(设置页)
+function setupOpenHostsFolder() {
+  el("open-hosts-folder").addEventListener("click", function () {
+    window.go.ui.App.OpenHostsLocation().catch(function (err) {
+      console.error("Failed to open hosts location:", err);
+    });
+  });
+}
+
+// 重装CA证书(设置页): 点击后按钮变进度条, 轮询信任状态直到安装完成
+function setupInstallCert() {
+  el("install-cert").addEventListener("click", function () {
+    const btn = el("install-cert");
+    const bar = el("install-progress");
+    btn.classList.add("hidden");
+    bar.classList.remove("hidden");
+    const started = Date.now();
+    const timer = setInterval(function () {
+      window.go.ui.App.IsCATrusted().then(function (trusted) {
+        if (trusted) {
+          clearInterval(timer);
+          bar.classList.add("hidden");
+          refreshSettings();
+        } else if (Date.now() - started > 45000) {
+          // 超时(UAC被拒或安装失败): 恢复按钮
+          clearInterval(timer);
+          bar.classList.add("hidden");
+          btn.classList.remove("hidden");
+          refreshSettings();
+        }
+      }).catch(function () {
+        /* 轮询失败静默重试 */
+      });
+    }, 600);
+    window.go.ui.App.InstallCertificate().catch(function (err) {
+      console.error("Failed to install certificate:", err);
+      clearInterval(timer);
+      bar.classList.add("hidden");
+      btn.classList.remove("hidden");
     });
   });
 }
