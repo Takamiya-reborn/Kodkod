@@ -29,8 +29,9 @@ func RunRemoveChild() error {
 }
 
 // ElevateAccelerate UAC提权拉起接管子进程
-func ElevateAccelerate(domains []string) error {
-	args := "hosts-accelerate"
+// 子进程写块后守护主进程, 主进程退出(含崩溃/被杀)后兜底清场
+func ElevateAccelerate(parentPid int, proxyPort int, domains []string) error {
+	args := fmt.Sprintf("hosts-accelerate %d %d", parentPid, proxyPort)
 	for _, domain := range domains {
 		args += " " + domain
 	}

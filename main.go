@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"strconv"
 
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/engine"
@@ -60,14 +61,25 @@ func main() {
 		cert.RemoveCAFiles()
 		os.Exit(0)
 	case "hosts-accelerate":
-		// 提权子进程: 写hosts接管块→刷DNS
-		domains := os.Args[2:]
-		if len(domains) == 0 {
+		// 提权子进程: 写hosts接管块→刷DNS→守护主进程
+		// 参数: hosts-accelerate <ppid> <proxyPort> <domains...>
+		if len(os.Args) < 5 {
 			os.Exit(1)
 		}
+		parentPid, _ := strconv.Atoi(os.Args[2])
+		proxyPort, _ := strconv.Atoi(os.Args[3])
+		domains := os.Args[4:]
 		if err := hosts.RunChild(domains); err != nil {
 			fmt.Fprintf(os.Stderr, "hosts takeover child failed: %v\n", err)
 			os.Exit(1)
+		}
+		// 守护: 主进程退出(含崩溃/被杀)后以管理员权限兜底清场, 零UAC
+		// 清理信号让它在主进程Stop时就开始清, 关机宽限窗口内也来得及
+		if parentPid > 0 {
+			sysnet.RegisterGuard(os.Getpid())
+			sysnet.WaitParentOrSignal(parentPid, func() { cleanupResidue(proxyPort) })
+			cleanupResidue(proxyPort) // 主进程退出后的最终清场, 幂等
+			sysnet.ClearGuard()
 		}
 		os.Exit(0)
 	case "hosts-remove":
@@ -145,6 +157,19 @@ func main() {
 			f.WriteString(err.Error())
 			f.Close()
 		}
+		engine.Default().Stop()
 		os.Exit(1)
 	}
+}
+
+// cleanupResidue 主进程退出后守护子进程的兜底清场: hosts块+代理+git代理
+// 已恢复过的场景全部幂等: 无块Remove不动, 无残留NeedsProxyRestore为false, git unset无键则无操作
+func cleanupResidue(proxyPort int) {
+	if err := hosts.Remove(); err == nil {
+		hosts.FlushDns()
+	}
+	if sysnet.NeedsProxyRestore(fmt.Sprintf("127.0.0.1:%d", proxyPort)) {
+		sysnet.Restore()
+	}
+	sysnet.RestoreGitProxy()
 }

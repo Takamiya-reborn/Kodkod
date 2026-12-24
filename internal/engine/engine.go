@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -51,6 +52,8 @@ func (e *Engine) Start() error {
 	e.mu.Unlock()
 
 	log.Info("engine starting...")
+	// 清理信号先于守护子进程创建, 保证信号对象由主进程(中完整性)建立
+	sysnet.InitCleanupSignal()
 	loaded, cfgErr := config.Load(config.AppFS())
 	if cfgErr != nil {
 		return cfgErr
@@ -117,7 +120,7 @@ func (e *Engine) Start() error {
 	return nil
 }
 
-// ensureClientTakeover 接管客户端流量: 先443监听再写hosts, 块持久落盘
+// ensureClientTakeover 接管客户端流量: 先443监听并挂守护子进程, 主进程退出由守护兜底清场
 func (e *Engine) ensureClientTakeover() {
 	domains := e.cfg.ClientHostsDomains()
 	if len(domains) == 0 {
@@ -127,14 +130,19 @@ func (e *Engine) ensureClientTakeover() {
 	if !e.servers.ListenDirect(443) {
 		return
 	}
+	// 上会话守护可能仍在清场, 先等它退出, 避免新块被旧守护误清
+	for i := 0; i < 10 && sysnet.GuardAlive(sysnet.GuardPid()); i++ {
+		time.Sleep(500 * time.Millisecond)
+	}
 	e.mu.Lock()
 	e.hostsActive = true
 	e.mu.Unlock()
-	if hosts.IsApplied(domains) {
+	if hosts.IsApplied(domains) && sysnet.GuardAlive(sysnet.GuardPid()) {
+		// 块已在且守护存活, 免提权
 		log.Info("client takeover active (hosts+443): %d domains", len(domains))
 		return
 	}
-	if err := hosts.ElevateAccelerate(domains); err != nil {
+	if err := hosts.ElevateAccelerate(os.Getpid(), e.cfg.HTTPProxyPort, domains); err != nil {
 		log.Warn("client takeover skipped: %v", err)
 		return
 	}
@@ -196,6 +204,19 @@ func cleanupHostsBlock() {
 		hosts.FlushDns()
 		log.Info("hosts takeover block removed on exit")
 		return
+	}
+	// 守护子进程在场: 发信号让它立即清场并轮询确认, 免UAC弹窗
+	// 信号触发时守护已收"代理已恢复"的Stop顺序(信号只在Restore之后发出), 不会误恢复
+	if sysnet.SignalCleanupSignal() {
+		for i := 0; i < 12; i++ {
+			time.Sleep(300 * time.Millisecond)
+			if !hosts.HasBlock() {
+				log.Info("hosts takeover block removed by guard on exit")
+				return
+			}
+		}
+		// 未确认也交给守护兜底(它还在等主进程退出), 但保留UAC兜底以防守护已死
+		log.Warn("guard cleanup not confirmed on exit, falling back to elevated remove")
 	}
 	if err := hosts.ElevateRemove(); err != nil {
 		log.Warn("hosts cleanup skipped on exit: %v", err)
