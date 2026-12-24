@@ -12,6 +12,7 @@ type IPAddressService struct {
 	mu      sync.Mutex
 	elapsed map[string]*elapsedEntry
 	client  *DnsClient
+	sniFor  func(domain string, addr net.IP) string
 }
 
 // elapsedEntry IP延迟缓存
@@ -20,11 +21,12 @@ type elapsedEntry struct {
 	expiry  time.Time
 }
 
-// NewIPAddressService 创建 IP 服务
-func NewIPAddressService(client *DnsClient) *IPAddressService {
+// NewIPAddressService 创建 IP 服务, sniFor提供与拨号一致的探测SNI
+func NewIPAddressService(client *DnsClient, sniFor func(domain string, addr net.IP) string) *IPAddressService {
 	return &IPAddressService{
 		elapsed: make(map[string]*elapsedEntry),
 		client:  client,
+		sniFor:  sniFor,
 	}
 }
 
@@ -100,9 +102,15 @@ func (s *IPAddressService) measure(addr net.IP, domain string, port int) time.Du
 		entry.expiry = time.Now().Add(1 * time.Minute)
 	} else if port == 443 {
 		// TLS握手+真实请求测TTFB, 握手通但传输黑洞的半死边缘也要淘汰
+		// 探测SNI必须与真实拨号一致: 不发SNI的域名(如github.com)带SNI探测会被墙黑洞,
+		// 全部误判死亡导致候选排序失效+请求路径挂6秒
+		probeSni := domain
+		if s.sniFor != nil {
+			probeSni = s.sniFor(domain, addr)
+		}
 		conn.SetDeadline(time.Now().Add(6 * time.Second))
 		tlsConn := tls.Client(conn, &tls.Config{
-			ServerName:         domain,
+			ServerName:         probeSni,
 			InsecureSkipVerify: true,
 		})
 		if hsErr := tlsConn.Handshake(); hsErr != nil {

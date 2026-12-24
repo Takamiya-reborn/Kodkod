@@ -64,7 +64,13 @@ func (e *Engine) Start() error {
 		fallbacks = append(fallbacks, &net.UDPAddr{IP: fb.IP, Port: fb.Port})
 	}
 	client := dns.NewDnsClient(fallbacks)
-	ipService := dns.NewIPAddressService(client)
+	cfg := e.cfg
+	ipService := dns.NewIPAddressService(client, func(domain string, addr net.IP) string {
+		if entry, ok := cfg.TryGetDomainConfig(domain); ok {
+			return config.ApplySniIPAddress(entry.Config.GetSniValue(domain), addr)
+		}
+		return domain
+	})
 	e.resolver = dns.NewDomainResolver(ipService, client, "")
 	go runTestSpeed(e.resolver)
 
