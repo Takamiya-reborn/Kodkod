@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseMainSettings(t *testing.T) {
 	const content = `{
@@ -59,14 +62,10 @@ func TestEmbeddedConfigGroups(t *testing.T) {
 	if !cfg.IsMatch("my.files.1drv.com") || !cfg.IsMatch("api.onedrive.com") {
 		t.Fatalf("onedrive domains not matched")
 	}
-	hostsDomains := cfg.ClientHostsDomains()
-	found := 0
-	for _, domain := range hostsDomains {
-		if domain == "api.onedrive.com" || domain == "my.microsoftpersonalcontent.com" {
-			found++
+	// onedrive不写hosts: 客户端走系统代理, hosts接管只留给绕代理的客户端(steam)
+	for _, domain := range cfg.ClientHostsDomains() {
+		if strings.HasSuffix(domain, "1drv.com") || strings.HasSuffix(domain, "microsoftpersonalcontent.com") {
+			t.Fatalf("onedrive domain %q should not take over hosts", domain)
 		}
-	}
-	if found != 2 {
-		t.Fatalf("onedrive hosts domains missing, got %v", hostsDomains)
 	}
 }

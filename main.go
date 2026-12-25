@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime/debug"
 	"strconv"
+	"time"
 
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/engine"
@@ -93,10 +94,23 @@ func main() {
 		cert.RemoveCA("Kodkod")
 		sysnet.Restore()
 		sysnet.RestoreGitProxy()
+		sysnet.ClearGuard()
 		if err := hosts.Remove(); err != nil {
-			fmt.Fprintln(os.Stderr, "hosts清理失败(需要管理员权限):", err)
+			// 非管理员shell清不了hosts, 弹UAC子进程清
+			if elevErr := hosts.ElevateRemove(); elevErr != nil {
+				fmt.Fprintln(os.Stderr, "hosts清理失败(UAC被拒绝?):", elevErr)
+				return
+			}
+			// 轮询等提权子进程清完
+			for i := 0; i < 10 && hosts.HasBlock(); i++ {
+				time.Sleep(300 * time.Millisecond)
+			}
+		}
+		if hosts.HasBlock() {
+			fmt.Fprintln(os.Stderr, "hosts清理未确认: UAC未确认或写入失败, 可重试")
 		} else {
 			hosts.FlushDns()
+			fmt.Println("hosts清理完成")
 		}
 		return
 	}
