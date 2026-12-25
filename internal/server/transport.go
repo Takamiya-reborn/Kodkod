@@ -31,12 +31,12 @@ func transportFor(cfg *config.DomainConfig, resolver ReverseResolver) http.Round
 
 // customTransport 自定义传输层, 支持SNI与IP解析
 type customTransport struct {
-	cfg      *config.DomainConfig
-	resolver ReverseResolver
-	inner    *http.Transport
-	lastMu   sync.Mutex
-	lastAddr net.IP // 最近一次成功拨号的IP, 用于连接期失败记忆
-	deadMu   sync.Mutex
+	cfg       *config.DomainConfig
+	resolver  ReverseResolver
+	inner     *http.Transport
+	lastMu    sync.Mutex
+	lastAddr  net.IP // 最近一次成功拨号的IP, 用于连接期失败记忆
+	deadMu    sync.Mutex
 	deadUntil map[string]time.Time // 失败IP记忆, 到期前跳过
 }
 
@@ -138,32 +138,47 @@ func (t *customTransport) invalidateResolver() {
 	}
 }
 
-// tryCandidates 逐个尝试候选IP, 全跳过返回errNotAttempted
-func (t *customTransport) tryCandidates(dial func(net.IP) (net.Conn, error), addresses []net.IP) (net.Conn, error) {
-	var lastErr error
-	attempted := false
+// raceDialAll 并发拨号全部候选, 首个成功者胜出, 其余连接关闭
+// 黑洞IP只拖慢自己那一路, 整体耗时受限于单次拨号超时而非候选数
+func raceDialAll(dial func(net.IP) (net.Conn, error), addresses []net.IP) (net.Conn, net.IP, error) {
+	if len(addresses) == 0 {
+		return nil, nil, errNotAttempted
+	}
+	type result struct {
+		conn net.Conn
+		addr net.IP
+		err  error
+	}
+	results := make(chan result, len(addresses))
 	for _, addr := range addresses {
-		if t.isDead(addr) {
+		go func(a net.IP) {
+			conn, err := dial(a)
+			results <- result{conn: conn, addr: a, err: err}
+		}(addr)
+	}
+	var lastErr error
+	for i := 0; i < len(addresses); i++ {
+		r := <-results
+		if r.err != nil {
+			lastErr = r.err
 			continue
 		}
-		attempted = true
-		conn, dialErr := dial(addr)
-		if dialErr != nil {
-			lastErr = dialErr
-			t.markDead(addr)
-			continue
-		}
-		t.setLastAddr(addr)
-		return conn, nil
+		// 迟到的成功者直接关闭: 逐条计数, channel不close避免range泄漏
+		go func(remaining int) {
+			for j := 0; j < remaining; j++ {
+				if other := <-results; other.conn != nil {
+					other.conn.Close()
+				}
+			}
+		}(len(addresses) - i - 1)
+		return r.conn, r.addr, nil
 	}
-	if !attempted {
-		return nil, errNotAttempted
-	}
-	return nil, lastErr
+	return nil, nil, lastErr
 }
 
-// raceCandidates 并发竞速候选IP, 首个成功者胜出, 其余关闭; 全死返回errNotAttempted
-func (t *customTransport) raceCandidates(dial func(net.IP) (net.Conn, error), addresses []net.IP, maxRace int) (net.Conn, error) {
+// raceCandidates 并发竞速候选IP, 首个成功者胜出, 其余关闭
+// 失败记忆内的候选跳过, 全被跳过返回errNotAttempted; 实拨全败返回真实错误
+func (t *customTransport) raceCandidates(dial func(net.IP) (net.Conn, error), addresses []net.IP) (net.Conn, error) {
 	alive := make([]net.IP, 0, len(addresses))
 	for _, addr := range addresses {
 		if !t.isDead(addr) {
@@ -173,75 +188,35 @@ func (t *customTransport) raceCandidates(dial func(net.IP) (net.Conn, error), ad
 	if len(alive) == 0 {
 		return nil, errNotAttempted
 	}
-	if len(alive) > maxRace {
-		alive = alive[:maxRace]
-	}
-	type result struct {
-		conn net.Conn
-		addr net.IP
-	}
-	results := make(chan result, len(alive))
-	var wg sync.WaitGroup
-	for _, addr := range alive {
-		wg.Add(1)
-		go func(a net.IP) {
-			defer wg.Done()
-			conn, err := dial(a)
-			if err != nil {
-				t.markDead(a)
-				return
-			}
-			results <- result{conn: conn, addr: a}
-		}(addr)
-	}
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
-	// 等首个成功者, 秒败候选(如无路由的IPv6)不终结竞速
-	var win *result
-	for r := range results {
-		if r.conn != nil {
-			win = &r
-			break
+	conn, winner, err := raceDialAll(dial, alive)
+	if err != nil {
+		// 全军覆没: 全部记死, 到期前不再撞黑洞
+		for _, addr := range alive {
+			t.markDead(addr)
 		}
+		return nil, err
 	}
-	if win == nil {
-		return nil, errNotAttempted
-	}
-	// 迟到的成功者直接关闭
-	go func() {
-		for r := range results {
-			if r.conn != nil {
-				r.conn.Close()
-			}
-		}
-	}()
-	t.setLastAddr(win.addr)
-	t.revive(win.addr)
-	return win.conn, nil
+	t.setLastAddr(winner)
+	t.revive(winner)
+	return conn, nil
 }
 
-// dialCandidates 解析并尝试候选IP, 全失败则失效测速缓存; race为true时并发竞速
-func (t *customTransport) dialCandidates(host string, port string, portNum int, dial func(net.IP) (net.Conn, error), fallback func() (net.Conn, error), race bool) (net.Conn, error) {
+// dialCandidates 解析并并发竞速候选IP; 全部在失败记忆中时复活重试一次,
+// 实拨全败则失效测速缓存并回落系统解析直连, 不做串行重试防黑洞挂死
+func (t *customTransport) dialCandidates(host string, port string, portNum int, dial func(net.IP) (net.Conn, error), fallback func() (net.Conn, error)) (net.Conn, error) {
 	// .invalid探测域名直接拒绝
 	if strings.HasSuffix(strings.ToLower(host), ".invalid") {
 		return nil, fmt.Errorf("probe host rejected: %s", host)
 	}
 	addresses := t.resolver.Resolve(host, portNum)
-	try := t.tryCandidates
-	if race {
-		try = func(d func(net.IP) (net.Conn, error), addrs []net.IP) (net.Conn, error) {
-			return t.raceCandidates(d, addrs, 8)
-		}
-	}
-	conn, err := try(dial, addresses)
+	conn, err := t.raceCandidates(dial, addresses)
 	if err == nil {
 		return conn, nil
 	}
 	if errors.Is(err, errNotAttempted) && len(addresses) > 0 {
+		// 全部在失败记忆中: 清除记忆复活重试一次, 仍为并行竞速不串行
 		t.clearDead(addresses)
-		conn, err = t.tryCandidates(dial, addresses)
+		conn, err = t.raceCandidates(dial, addresses)
 		if err == nil {
 			return conn, nil
 		}
@@ -250,45 +225,46 @@ func (t *customTransport) dialCandidates(host string, port string, portNum int, 
 		return fallback()
 	}
 	t.invalidateResolver()
-	// 候选全败/全死: 最后回落系统解析直连, DoH/TCP源给出黑洞边缘时不至于整站不可用
+	// 候选全败/全死: 回落系统解析直连, DoH/TCP源给出黑洞边缘时不至于整站不可用
 	if fbConn, fbErr := fallback(); fbErr == nil {
 		log.Debug("fallback dial via system resolution: %s", host)
 		return fbConn, nil
-	} else if errors.Is(err, errNotAttempted) {
-		return nil, errors.New("all addresses marked failed: " + host + " (system fallback: " + fbErr.Error() + ")")
 	}
+	log.Debug("fallback dial failed: %s: %v", host, err)
 	return nil, err
 }
 
-// dialReal 系统解析兜底直连, 排除loopback防回环
+// dialReal 系统解析兜底直连, 排除loopback防回环; 并发竞速防串行撞黑洞挂死
 func (t *customTransport) dialReal(network string, host string, port string, wrap func(net.Conn) (net.Conn, error)) (net.Conn, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		conn, dialErr := net.DialTimeout(network, net.JoinHostPort(host, port), 10*time.Second)
+	dialOne := func(ip net.IP) (net.Conn, error) {
+		conn, dialErr := net.DialTimeout(network, net.JoinHostPort(ip.String(), port), 10*time.Second)
 		if dialErr != nil {
 			return nil, dialErr
 		}
 		return t.wrapReal(conn, wrap)
 	}
+	if ip := net.ParseIP(host); ip != nil {
+		return dialOne(ip)
+	}
 	ips, lookupErr := net.LookupIP(host)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
-	var lastErr error
+	addresses := make([]net.IP, 0, len(ips))
 	for _, ip := range ips {
 		if ip.IsLoopback() {
 			continue
 		}
-		conn, dialErr := net.DialTimeout(network, net.JoinHostPort(ip.String(), port), 10*time.Second)
-		if dialErr != nil {
-			lastErr = dialErr
-			continue
+		addresses = append(addresses, ip)
+		if len(addresses) >= 8 {
+			break
 		}
-		return t.wrapReal(conn, wrap)
 	}
-	if lastErr != nil {
-		return nil, lastErr
+	if len(addresses) == 0 {
+		return nil, fmt.Errorf("no usable address for %s", host)
 	}
-	return nil, fmt.Errorf("no usable address for %s", host)
+	conn, _, err := raceDialAll(dialOne, addresses)
+	return conn, err
 }
 
 // wrapReal 兜底连接TLS包装
@@ -321,7 +297,7 @@ func (t *customTransport) dialPlain(ctx context.Context, network string, address
 		},
 		func() (net.Conn, error) {
 			return t.dialReal(network, host, port, nil)
-		}, false)
+		})
 }
 
 // parsePort 解析端口字符串
@@ -380,8 +356,8 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 			return t.dialReal(network, host, port, func(conn net.Conn) (net.Conn, error) {
 				conn.SetDeadline(time.Now().Add(6 * time.Second))
 				tlsConfig := &tls.Config{
-					NextProtos:           []string{"http/1.1"},
-					InsecureSkipVerify:   true,
+					NextProtos:         []string{"http/1.1"},
+					InsecureSkipVerify: true,
 					VerifyPeerCertificate: func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
 						return verifyPeer(rawCerts, host, t.cfg.TLSIgnoreNameMismatch)
 					},
@@ -396,7 +372,7 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 				conn.SetDeadline(time.Time{})
 				return tlsConn, nil
 			})
-		}, true)
+		})
 }
 
 // verifyPeer 手动校验证书链+域名, ignoreMismatch仅放宽域名
