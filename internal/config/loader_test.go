@@ -40,3 +40,33 @@ func TestDomainGroups(t *testing.T) {
 		t.Fatalf("steam group = %+v", groups[1])
 	}
 }
+
+func TestEmbeddedConfigGroups(t *testing.T) {
+	options, err := Load(AppFS())
+	if err != nil {
+		t.Fatalf("load embedded: %v", err)
+	}
+	cfg := options.Build()
+	names := make(map[string]int)
+	for _, group := range cfg.GetDomainGroups() {
+		names[group.Name] = group.Count
+	}
+	for _, want := range []string{"steam", "onedrive"} {
+		if names[want] == 0 {
+			t.Fatalf("group %q missing or empty, got %v", want, names)
+		}
+	}
+	if !cfg.IsMatch("my.files.1drv.com") || !cfg.IsMatch("api.onedrive.com") {
+		t.Fatalf("onedrive domains not matched")
+	}
+	hostsDomains := cfg.ClientHostsDomains()
+	found := 0
+	for _, domain := range hostsDomains {
+		if domain == "api.onedrive.com" || domain == "my.microsoftpersonalcontent.com" {
+			found++
+		}
+	}
+	if found != 2 {
+		t.Fatalf("onedrive hosts domains missing, got %v", hostsDomains)
+	}
+}
