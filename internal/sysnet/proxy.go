@@ -10,6 +10,7 @@ import (
 const savedEnableKey = "ProxyEnableSaved"
 const savedServerKey = "ProxyServerSaved"
 const savedOverrideKey = "ProxyOverrideSaved"
+const savedPacKey = "AutoConfigURLSaved"
 
 // IE 代理注册表路径
 const registryPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
@@ -56,6 +57,27 @@ func clearSaved() {
 	key.DeleteValue(savedEnableKey)
 	key.DeleteValue(savedServerKey)
 	key.DeleteValue(savedOverrideKey)
+	key.DeleteValue(savedPacKey)
+}
+
+// stashPac 保存并清除AutoConfigURL: PAC优先级高于固定代理,
+// 指向死端口的残留PAC(别的工具没清理)会让浏览器/VSCode绕开kodkod的固定代理, 静默断网
+func stashPac() {
+	pac := getRegistryValue(registryPath, "AutoConfigURL")
+	if pac == "" {
+		return
+	}
+	setRegistryValue(registryPath, savedPacKey, pac)
+	deleteRegistryValue(registryPath, "AutoConfigURL")
+}
+
+// unstashPac 恢复接管前的AutoConfigURL
+func unstashPac() {
+	pac := getRegistryValue(registryPath, savedPacKey)
+	if pac == "" {
+		return
+	}
+	setRegistryValue(registryPath, "AutoConfigURL", pac)
 }
 
 // TakeOver 启用代理并保存原值, 返回是否原有代理
@@ -64,6 +86,7 @@ func TakeOver(port int) bool {
 	originalEnable := getProxyEnable()
 	originalServer := getRegistryValue(registryPath, "ProxyServer")
 	originalOverride := getRegistryValue(registryPath, "ProxyOverride")
+	stashPac()
 
 	// 残留自愈: 上次未正常恢复, 残留不当原值
 	staleSaved := getRegistryValue(registryPath, savedServerKey) != ""
@@ -123,6 +146,7 @@ func Restore() {
 		setRegistryValue(registryPath, "ProxyEnable", "0")
 		deleteRegistryValue(registryPath, "ProxyServer")
 	}
+	unstashPac()
 	clearSaved()
 	refresh()
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Takamiya-reborn/kodkod/internal/config"
+	"github.com/Takamiya-reborn/kodkod/internal/log"
 )
 
 // transportCache 传输层缓存, 复用连接池与HTTP/2
@@ -249,8 +250,12 @@ func (t *customTransport) dialCandidates(host string, port string, portNum int, 
 		return fallback()
 	}
 	t.invalidateResolver()
-	if errors.Is(err, errNotAttempted) {
-		return nil, errors.New("all addresses marked failed: " + host)
+	// 候选全败/全死: 最后回落系统解析直连, DoH/TCP源给出黑洞边缘时不至于整站不可用
+	if fbConn, fbErr := fallback(); fbErr == nil {
+		log.Debug("fallback dial via system resolution: %s", host)
+		return fbConn, nil
+	} else if errors.Is(err, errNotAttempted) {
+		return nil, errors.New("all addresses marked failed: " + host + " (system fallback: " + fbErr.Error() + ")")
 	}
 	return nil, err
 }
@@ -370,13 +375,21 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 			return tlsConn, nil
 		},
 		func() (net.Conn, error) {
-			// 兜底必须返回已握手TLS连接
+			// 兜底必须返回已握手TLS连接; SNI策略与校验方式均与主路径一致:
+			// 不发SNI的域名兜底也不发, 校验走verifyPeer手动链校验
 			return t.dialReal(network, host, port, func(conn net.Conn) (net.Conn, error) {
 				conn.SetDeadline(time.Now().Add(6 * time.Second))
-				tlsConn := tls.Client(conn, &tls.Config{
-					ServerName: host,
-					NextProtos: []string{"http/1.1"},
-				})
+				tlsConfig := &tls.Config{
+					NextProtos:           []string{"http/1.1"},
+					InsecureSkipVerify:   true,
+					VerifyPeerCertificate: func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
+						return verifyPeer(rawCerts, host, t.cfg.TLSIgnoreNameMismatch)
+					},
+				}
+				if sni != "" {
+					tlsConfig.ServerName = sni
+				}
+				tlsConn := tls.Client(conn, tlsConfig)
 				if hsErr := tlsConn.HandshakeContext(ctx); hsErr != nil {
 					return nil, hsErr
 				}

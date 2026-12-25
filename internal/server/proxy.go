@@ -6,7 +6,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/config"
@@ -40,7 +42,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/" {
-		writePac(w, s.cfg.GetDomainPatterns())
+		writePac(w, s.cfg.GetDomainPatterns(), s.cfg.HTTPProxyPort)
 		return
 	}
 	http.NotFound(w, r)
@@ -71,7 +73,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 // directTunnel 直连隧道
 func (s *Server) directTunnel(conn net.Conn, host string) {
-	upstream, err := net.Dial("tcp", host)
+	upstream, err := raceDial(host)
 	if err != nil {
 		conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
 		conn.Close()
@@ -81,6 +83,67 @@ func (s *Server) directTunnel(conn net.Conn, host string) {
 	io.Copy(flowWriter{Writer: conn, tracker: s.stats, flowType: stats.Read}, upstream)
 	conn.Close()
 	upstream.Close()
+}
+
+// raceDial 竞速直连: 串行拨号会被黑洞IP挂死(逐个SYN重试),
+// 并行试系统解析出的候选, 首个成功者胜出
+func raceDial(host string) (net.Conn, error) {
+	hostName, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+	addresses := []net.IP{}
+	if ip := net.ParseIP(hostName); ip != nil {
+		addresses = append(addresses, ip)
+	} else {
+		ips, lookupErr := net.LookupIP(hostName)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		seen := make(map[string]bool)
+		for _, ip := range ips {
+			if ip.IsLoopback() || seen[ip.String()] {
+				continue
+			}
+			seen[ip.String()] = true
+			addresses = append(addresses, ip)
+			if len(addresses) >= 8 {
+				break
+			}
+		}
+	}
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	results := make(chan result, len(addresses))
+	for _, addr := range addresses {
+		go func(a net.IP) {
+			conn, dialErr := net.DialTimeout("tcp", net.JoinHostPort(a.String(), port), 5*time.Second)
+			results <- result{conn: conn, err: dialErr}
+		}(addr)
+	}
+	var firstErr error
+	for i := range addresses {
+		r := <-results
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+			}
+			continue
+		}
+		// 迟到的成功者直接关闭: 逐条计数, channel不close避免range泄漏
+		remaining := len(addresses) - i - 1
+		go func() {
+			for j := 0; j < remaining; j++ {
+				if other := <-results; other.conn != nil {
+					other.conn.Close()
+				}
+			}
+		}()
+		return r.conn, nil
+	}
+	return nil, firstErr
 }
 
 // mitm 中间人, TLS握手后转反向代理
@@ -151,11 +214,13 @@ func (l *singleConnListener) Addr() net.Addr {
 }
 
 // writePac 响应PAC脚本
-func writePac(w http.ResponseWriter, patterns []*config.DomainPattern) {
+func writePac(w http.ResponseWriter, patterns []*config.DomainPattern, port int) {
 	w.Header().Set("Content-Type", "application/x-ns-proxy-autoconfig")
 	var sb strings.Builder
 	sb.WriteString("function FindProxyForURL(url, host){\n")
-	sb.WriteString("    var proxy = 'PROXY 127.0.0.1:38457';\n")
+	sb.WriteString("    var proxy = 'PROXY 127.0.0.1:")
+	sb.WriteString(strconv.Itoa(port))
+	sb.WriteString("';\n")
 	for _, p := range patterns {
 		sb.WriteString("    if (shExpMatch(host, '")
 		sb.WriteString(p.String())
