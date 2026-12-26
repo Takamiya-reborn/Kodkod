@@ -1,5 +1,5 @@
 // Kodkod UI: 页签 + 定时刷新
-const MAX_POINTS = 90;
+const MAX_POINTS = 100; // 略多于窗口秒数, 保证满窗判定有余量
 const WINDOW_MS = 90000;
 const GRID_MS = 5000;
 const HOVER_RADIUS = 20; // 悬停判定距离(px)
@@ -25,10 +25,10 @@ function fmtAxisRate(v) {
 
 function fmtSize(v) {
   v = (v || 0) * 8;
-  if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(2) + "Gbit";
-  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + "Mbit";
-  if (v >= 1024) return (v / 1024).toFixed(2) + "Kbit";
-  return Math.round(v) + "bit";
+  if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(2) + "Gb";
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + "Mb";
+  if (v >= 1024) return (v / 1024).toFixed(2) + "Kb";
+  return Math.round(v) + "b";
 }
 
 function el(id) {
@@ -67,8 +67,12 @@ function drawChart() {
   const ratio = window.devicePixelRatio || 1;
   const width = bounds.width;
   const height = bounds.height;
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
+  const pw = Math.round(width * ratio);
+  const ph = Math.round(height * ratio);
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw;
+    canvas.height = ph;
+  }
   const ctx = canvas.getContext("2d");
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
@@ -90,8 +94,9 @@ function drawChart() {
   const now = Date.now();
   const cutoff = now - WINDOW_MS;
   const visible = state.samples.filter((sample) => sample.time >= cutoff);
-  // 时间原点: 数据不足取最早样本
-  const origin = visible.length ? Math.max(visible[0].time, cutoff) : cutoff;
+  // 时间原点: 满窗后锚定cutoff整轴匀速左移, 积累期锚最早样本从左往右生长, 切换点两算式连续
+  const filled = state.samples.length > 0 && now - state.samples[0].time >= WINDOW_MS;
+  const origin = filled ? cutoff : (visible.length ? visible[0].time : cutoff);
   const xForTime = (time) => plot.left + ((time - origin) / WINDOW_MS) * plotWidth;
   const yForRate = (rate) => plot.bottom - (rate / chartYMax) * plotHeight;
 
