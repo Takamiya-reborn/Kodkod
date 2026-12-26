@@ -25,8 +25,8 @@ const (
 // 包级快照: 单实例进程内使用, 记录接管前的原值(空串=接管前无此键)与文件是否接管前已存在
 var (
 	pkgmgrTaken   bool
-	npmrcSnapshot map[string]string
-	pipSnapshot   map[string]string
+	npmrcSnapshot = map[string]string{}
+	pipSnapshot   = map[string]string{}
 	npmrcExisted  bool
 	pipExisted    bool
 )

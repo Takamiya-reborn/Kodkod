@@ -156,6 +156,8 @@ func main() {
 			go func() {
 				defer func() {
 					if rec := recover(); rec != nil {
+						// 双写: 面板可见 + 文件验尸
+						log.Error("engine panic: %v (详见 panic_engine.txt)", rec)
 						os.WriteFile("panic_engine.txt", fmt.Appendf(nil, "%v\n%s", rec, debug.Stack()), 0644)
 						// panic兜底恢复代理
 						engine.Default().Stop()
