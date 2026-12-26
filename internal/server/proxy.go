@@ -16,6 +16,13 @@ import (
 	"github.com/Takamiya-reborn/kodkod/internal/stats"
 )
 
+const (
+	// connectEstablished CONNECT隧道建立应答
+	connectEstablished = "HTTP/1.1 200 Connection Established\r\n\r\n"
+	// connectBadGateway 上游拨号失败应答
+	connectBadGateway = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+)
+
 // ServeHTTP 代理入口: CONNECT走隧道/MITM, 其余转发
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 本机CRL下载, 握手前吊销校验用
@@ -61,12 +68,17 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	host := r.URL.Host
+	if entry, matched := s.cfg.TryGetDomainConfig(hostname(host)); matched && entry.Config.Tunnel {
+		// Tunnel域名直连隧道: 多源解析竞速拨号, TLS原样透传(客户端自带CA包不信任本机证书库)
+		s.tunnelResolved(conn, host)
+		return
+	}
 	if !s.cfg.IsMatch(hostname(host)) {
 		// 先拨号再应答, 失败回502
 		s.directTunnel(conn, host)
 		return
 	}
-	rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+	rw.WriteString(connectEstablished)
 	rw.Flush()
 	s.mitm(conn)
 }
@@ -75,10 +87,28 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 func (s *Server) directTunnel(conn net.Conn, host string) {
 	upstream, err := raceDial(host)
 	if err != nil {
-		conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+		conn.Write([]byte(connectBadGateway))
 		conn.Close()
 		return
 	}
+	s.pumpTunnel(conn, upstream)
+}
+
+// tunnelResolved Tunnel域名直连隧道: 多源解析竞速拨号, TLS原样透传
+func (s *Server) tunnelResolved(conn net.Conn, host string) {
+	upstream, err := raceDialResolved(host, s.resolver)
+	if err != nil {
+		// 拨号失败回502并断开, 不透传
+		conn.Write([]byte(connectBadGateway))
+		conn.Close()
+		return
+	}
+	s.pumpTunnel(conn, upstream)
+}
+
+// pumpTunnel 隧道双向泵: 拨号成功后先应答客户端, 再双向转发
+func (s *Server) pumpTunnel(conn net.Conn, upstream net.Conn) {
+	conn.Write([]byte(connectEstablished))
 	go io.Copy(flowWriter{Writer: upstream, tracker: s.stats, flowType: stats.Write}, conn)
 	io.Copy(flowWriter{Writer: conn, tracker: s.stats, flowType: stats.Read}, upstream)
 	conn.Close()
@@ -112,6 +142,28 @@ func raceDial(host string) (net.Conn, error) {
 			}
 		}
 	}
+	return raceDialIPs(addresses, port)
+}
+
+// raceDialResolved Tunnel域名多源解析竞速拨号: 解析器候选IP并行竞速,
+// 空候选时回退系统解析, hosts污染/边缘黑洞下仍可达
+func raceDialResolved(host string, resolver ReverseResolver) (net.Conn, error) {
+	hostName, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return nil, err
+	}
+	if resolver != nil {
+		if portNum, convErr := strconv.Atoi(port); convErr == nil {
+			if addresses := resolver.Resolve(hostName, portNum); len(addresses) > 0 {
+				return raceDialIPs(addresses, port)
+			}
+		}
+	}
+	return raceDial(host)
+}
+
+// raceDialIPs 候选IP并行竞速拨号, 首个成功者胜出
+func raceDialIPs(addresses []net.IP, port string) (net.Conn, error) {
 	type result struct {
 		conn net.Conn
 		err  error

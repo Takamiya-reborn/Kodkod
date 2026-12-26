@@ -19,6 +19,7 @@ type DomainConfig struct {
 	TLSSni                bool            `json:"TlsSni"`
 	TLSSniPattern         string          `json:"TlsSniPattern"`
 	TLSIgnoreNameMismatch bool            `json:"TlsIgnoreNameMismatch"`
+	Tunnel                bool            `json:"Tunnel"` // 直连隧道不MITM: 多源解析竞速拨号后TLS原样透传, 用于不信任系统证书库的客户端(npm/pip自带CA包)
 	IPAddress             string          `json:"IPAddress"`
 	Timeout               string          `json:"Timeout"`
 	Destination           string          `json:"Destination"`

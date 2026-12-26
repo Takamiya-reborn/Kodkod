@@ -6,7 +6,7 @@
 
 **线路优化工具（系统代理模式），Windows 单文件，软件内有移除产生的证书的接口，真正零残留。本机工具，只做线路优化与防污染，不是代理**
 
-<p>支持：<img src="https://img.shields.io/badge/GitHub-000?style=flat&logo=github&logoColor=white" alt="GitHub" valign="middle"> <img src="https://img.shields.io/badge/Steam-171d25?style=flat&logo=steam&logoColor=white" alt="Steam" valign="middle"> <img src="https://img.shields.io/badge/OneDrive-0078D4?style=flat&logo=onedrive&logoColor=white" alt="OneDrive" valign="middle"></p>
+<p>支持：<img src="https://img.shields.io/badge/GitHub-000?style=flat&logo=github&logoColor=white" alt="GitHub" valign="middle"> <img src="https://img.shields.io/badge/Steam-171d25?style=flat&logo=steam&logoColor=white" alt="Steam" valign="middle"> <img src="https://img.shields.io/badge/OneDrive-0078D4?style=flat&logo=onedrive&logoColor=white" alt="OneDrive" valign="middle"> <img src="https://img.shields.io/badge/npm-CB3837?style=flat&logo=npm&logoColor=white" alt="npm" valign="middle"> <img src="https://img.shields.io/badge/PyPI-3775A9?style=flat&logo=pypi&logoColor=white" alt="PyPI" valign="middle"></p>
 
 - 进程内 DoH 多源并行解析，IP 测速选最快，握手失败的 IP 自动跳过
 - 自动接管系统代理，退出时恢复
@@ -14,6 +14,7 @@
 - **Steam 商店连接不稳定**：商店走 Akamai 边缘，边缘 IP 由 DNS 动态分配，可能整批被墙（实测国内外 DNS 源会同时返回全部黑洞的边缘），时通时断，取决于实际网络情况；打不开时等几分钟重试（边缘轮换后可自行恢复），持续打不开需采用真正的加速器
 - **steamcommunity.com 社区页无法优化**：DNS 污染 + SNI 阻断 + Valve IP 概率丢包，直连无解，需采用真正的加速器，加速器都有专线，可以从根本上解决问题，而且加速器加速商店都是免费的
 - **OneDrive 个人版同步卡住/文件服务器连不上**：同步数据面（`*.files.1drv.com` / `microsoftpersonalcontent.com`）被污染或丢包，kodkod 多源解析选优后直连；企业版走 SharePoint，暂未覆盖
+- **npm/PyPI/Electron 依赖拉取提速**：npm 不读系统代理也不信任系统证书库，kodkod 启动临时接管 `~/.npmrc`（proxy/https-proxy 代理 + registry 临时切 npmmirror，仅当前是官方源时 + `electron_mirror`/`electron_builder_binaries_mirror` 指向 npmmirror，仅未配置时）与 `pip.ini`（proxy 代理 + index-url 临时切清华 TUNA，仅当前是官方源时），退出恢复原配置；Electron 二进制在 postinstall 里直连 GitHub Releases，代理与证书接管都够不着，不走镜像几乎必超时；registry.npmjs.org / pypi.org / files.pythonhosted.org 流量走多源解析+IP 竞速直连隧道（不 MITM，Node/pip 自带 CA 包）
 
 ## 构建
 
@@ -36,3 +37,4 @@
 - 与 Clash/V2Ray 等代理软件二选一，kodkod 启动会覆盖系统代理（退出恢复）
 - Firefox 需手动导入信任根中的 `kodkod.crt`
 - SSH (git@github.com) 和 git:// 协议不经代理，不优化
+- npm publish 前先退出 kodkod：运行期间 registry 被临时切到镜像，镜像不接受发布，退出即恢复官方源

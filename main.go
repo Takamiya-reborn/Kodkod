@@ -94,6 +94,7 @@ func main() {
 		cert.RemoveCA("Kodkod")
 		sysnet.Restore()
 		sysnet.RestoreGitProxy()
+		sysnet.CleanPackageManagerResidue(38457)
 		sysnet.ClearGuard()
 		if err := hosts.Remove(); err != nil {
 			// 非管理员shell清不了hosts, 弹UAC子进程清
@@ -162,6 +163,8 @@ func main() {
 				}()
 				engine.Default().Start()
 			}()
+			// 关机/注销广播: 宽限窗口内同步清理, 零服务零驱动
+			go sysnet.WatchSessionEnd(func() { engine.Default().Stop() })
 		},
 	})
 	println("wails returned nil")
@@ -176,7 +179,7 @@ func main() {
 	}
 }
 
-// cleanupResidue 主进程退出后守护子进程的兜底清场: hosts块+代理+git代理
+// cleanupResidue 主进程退出后守护子进程的兜底清场: hosts块+代理+git代理+npm/pip配置
 // 已恢复过的场景全部幂等: 无块Remove不动, 无残留NeedsProxyRestore为false, git unset无键则无操作
 func cleanupResidue(proxyPort int) {
 	if err := hosts.Remove(); err == nil {
@@ -186,4 +189,5 @@ func cleanupResidue(proxyPort int) {
 		sysnet.Restore()
 	}
 	sysnet.RestoreGitProxy()
+	sysnet.CleanPackageManagerResidue(proxyPort)
 }

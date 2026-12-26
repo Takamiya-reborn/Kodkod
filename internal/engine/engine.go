@@ -23,6 +23,7 @@ type Engine struct {
 	running     bool
 	tookOver    bool // 已接管系统代理
 	gitProxied  bool // 已接管git代理
+	pkgmgr      bool // 已接管npm/pip配置
 	cfg         *config.Config
 	resolver    *dns.DomainResolver
 	certs       *cert.Service
@@ -110,6 +111,9 @@ func (e *Engine) Start() error {
 	e.tookOver = true
 	sysnet.SetGitProxy(e.cfg.HTTPProxyPort)
 	e.gitProxied = true
+	// npm/pip双层接管: ~/.npmrc与pip.ini临时代理+镜像, 退出恢复(见pkgmgr.go)
+	sysnet.TakeOverPackageManager(e.cfg.HTTPProxyPort)
+	e.pkgmgr = true
 
 	// 代理服务器
 	e.servers = server.Start(e.cfg.HTTPProxyPort, e.cfg, certService, e.resolver, &e.statsInst)
@@ -123,11 +127,15 @@ func (e *Engine) Start() error {
 // ensureClientTakeover 接管客户端流量: 先443监听并挂守护子进程, 主进程退出由守护兜底清场
 func (e *Engine) ensureClientTakeover() {
 	domains := e.cfg.ClientHostsDomains()
+	// 残留自愈前置: 关机被截杀时主进程与守护一起死, 启动即清与本会话目标不一致的旧块
+	e.removeStaleBlock(domains)
 	if len(domains) == 0 {
 		log.Info("client takeover skipped: no hosts domains")
 		return
 	}
 	if !e.servers.ListenDirect(443) {
+		// 443被占无法承接hosts流量, 接管块必须撤, 否则域名钉死死端口
+		e.removeStaleBlock(nil)
 		return
 	}
 	// 上会话守护可能仍在清场, 先等它退出, 避免新块被旧守护误清
@@ -144,6 +152,7 @@ func (e *Engine) ensureClientTakeover() {
 	}
 	if err := hosts.ElevateAccelerate(os.Getpid(), e.cfg.HTTPProxyPort, domains); err != nil {
 		log.Warn("client takeover skipped: %v", err)
+		e.removeStaleBlock(domains)
 		return
 	}
 	// 轮询等UAC写入完成
@@ -154,7 +163,25 @@ func (e *Engine) ensureClientTakeover() {
 			return
 		}
 	}
+	e.removeStaleBlock(domains)
 	log.Warn("client takeover not confirmed: UAC未确认或hosts写入失败, 仅代理模式生效")
+}
+
+// removeStaleBlock 清理接管块: nil=无条件清任何块, 否则仅清与目标不一致的旧块.
+// 只直清不弹UAC: 非管理员清不掉时交给提权重写/守护兜底/uninstall
+func (e *Engine) removeStaleBlock(domains []string) {
+	if !hosts.HasBlock() {
+		return
+	}
+	if domains != nil && hosts.IsApplied(domains) {
+		return
+	}
+	if err := hosts.Remove(); err != nil {
+		log.Debug("stale hosts block cleanup skipped: %v", err)
+		return
+	}
+	hosts.FlushDns()
+	log.Info("stale hosts takeover block removed on startup")
 }
 
 // waitCAInstalled 后台等UAC安装完成
@@ -188,6 +215,10 @@ func (e *Engine) Stop() {
 	if e.gitProxied {
 		sysnet.RestoreGitProxy()
 		e.gitProxied = false
+	}
+	if e.pkgmgr {
+		sysnet.RestorePackageManager()
+		e.pkgmgr = false
 	}
 	// hosts接管块退出清理: 零残留, 不再落盘保留(落盘保留会毒化UU和Steam)
 	cleanupHostsBlock()

@@ -144,6 +144,14 @@ func TestDirectTunnelTracksBothDirections(t *testing.T) {
 		_, _ = upstream.Write([]byte("download"))
 	}()
 
+	// directTunnel先应答CONNECT成功再泵数据, 客户端须先读掉应答头
+	established := make([]byte, len(connectEstablished))
+	if _, err := io.ReadFull(client, established); err != nil {
+		t.Fatal(err)
+	}
+	if string(established) != connectEstablished {
+		t.Fatalf("established = %q, want %q", established, connectEstablished)
+	}
 	if _, err := client.Write([]byte("upload")); err != nil {
 		t.Fatal(err)
 	}
@@ -166,6 +174,79 @@ func TestDirectTunnelTracksBothDirections(t *testing.T) {
 	}
 	if got.TotalRead != uint64(len("download")) {
 		t.Errorf("downloaded bytes = %d, want %d", got.TotalRead, len("download"))
+	}
+}
+
+type fakeResolver struct {
+	ips []net.IP
+}
+
+func (f fakeResolver) Resolve(string, int) []net.IP {
+	return f.ips
+}
+
+// TestTunnelResolvedDialsResolverCandidate 竞速拨号优先走解析器候选IP
+func TestTunnelResolvedDialsResolverCandidate(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			accepted <- conn
+		}
+	}()
+
+	// fake resolver给出监听地址IP: 命中候选即证明未走系统解析
+	conn, err := raceDialResolved(listener.Addr().String(), fakeResolver{ips: []net.IP{net.ParseIP("127.0.0.1")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	upstream := <-accepted
+	defer upstream.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, len("ping"))
+	upstream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(upstream, buf); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTunnelResolvedFallsBackToSystemRaceDial 解析器空候选回退系统解析竞速
+func TestTunnelResolvedFallsBackToSystemRaceDial(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			accepted <- conn
+		}
+	}()
+
+	conn, err := raceDialResolved(listener.Addr().String(), noResolve{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	upstream := <-accepted
+	defer upstream.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, len("ping"))
+	upstream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(upstream, buf); err != nil {
+		t.Fatal(err)
 	}
 }
 
