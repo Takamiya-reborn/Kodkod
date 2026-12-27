@@ -15,6 +15,7 @@ import (
 	"github.com/Takamiya-reborn/kodkod/internal/server"
 	"github.com/Takamiya-reborn/kodkod/internal/stats"
 	"github.com/Takamiya-reborn/kodkod/internal/sysnet"
+	"github.com/Takamiya-reborn/kodkod/internal/uu"
 )
 
 // Engine 引擎生命周期
@@ -127,6 +128,13 @@ func (e *Engine) Start() error {
 // ensureClientTakeover 接管客户端流量: 先443监听并挂守护子进程, 主进程退出由守护兜底清场
 func (e *Engine) ensureClientTakeover() {
 	domains := e.cfg.ClientHostsDomains()
+	// UU在场让位: 本会话不接管hosts, 双方抢同名条目解析顺序不可控
+	// 让位前先清自家残块(能直清则清, 清不掉交守护兜底/uninstall/下次启动自愈)
+	if uu.Detected() {
+		e.removeStaleBlock(nil)
+		log.Info("UU加速器在场, kodkod让出hosts接管, 仅代理模式生效")
+		return
+	}
 	// 残留自愈前置: 关机被截杀时主进程与守护一起死, 启动即清与本会话目标不一致的旧块
 	e.removeStaleBlock(domains)
 	if len(domains) == 0 {
@@ -148,6 +156,7 @@ func (e *Engine) ensureClientTakeover() {
 	if hosts.IsApplied(domains) && sysnet.GuardAlive(sysnet.GuardPid()) {
 		// 块已在且守护存活, 免提权
 		log.Info("client takeover active (hosts+443): %d domains", len(domains))
+		go e.watchUU()
 		return
 	}
 	if err := hosts.ElevateAccelerate(os.Getpid(), e.cfg.HTTPProxyPort, domains); err != nil {
@@ -160,11 +169,38 @@ func (e *Engine) ensureClientTakeover() {
 		time.Sleep(500 * time.Millisecond)
 		if hosts.IsApplied(domains) {
 			log.Info("client takeover active (hosts+443): %d domains", len(domains))
+			go e.watchUU()
 			return
 		}
 	}
 	e.removeStaleBlock(domains)
 	log.Warn("client takeover not confirmed: UAC未确认或hosts写入失败, 仅代理模式生效")
+}
+
+// watchUU 运行中监测UU进出场, 通知守护子进程让位/收回hosts块(免UAC)
+// 守护已死时: 让位方向有权限则直清兜底, 收回方向守零UAC原则只能等下次启动
+func (e *Engine) watchUU() {
+	last := false
+	for {
+		time.Sleep(5 * time.Second)
+		e.mu.Lock()
+		if !e.running || !e.hostsActive {
+			e.mu.Unlock()
+			return
+		}
+		e.mu.Unlock()
+		now := uu.Detected()
+		if now == last {
+			continue
+		}
+		last = now
+		if now {
+			log.Info("检测到UU启动, 通知守护让位撤除hosts块")
+		} else {
+			log.Info("UU已退出, 通知守护收回hosts块")
+		}
+		sysnet.SignalSyncSignal()
+	}
 }
 
 // removeStaleBlock 清理接管块: nil=无条件清任何块, 否则仅清与目标不一致的旧块.

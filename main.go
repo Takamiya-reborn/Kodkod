@@ -16,6 +16,7 @@ import (
 	"github.com/Takamiya-reborn/kodkod/internal/singleinstance"
 	"github.com/Takamiya-reborn/kodkod/internal/sysnet"
 	"github.com/Takamiya-reborn/kodkod/internal/ui"
+	"github.com/Takamiya-reborn/kodkod/internal/uu"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -76,9 +77,12 @@ func main() {
 		}
 		// 守护: 主进程退出(含崩溃/被杀)后以管理员权限兜底清场, 零UAC
 		// 清理信号让它在主进程Stop时就开始清, 关机宽限窗口内也来得及
+		// 同步信号让它按UU在场状态让位/收回hosts块, 主进程无管理员权限全靠它免UAC
 		if parentPid > 0 {
 			sysnet.RegisterGuard(os.Getpid())
-			sysnet.WaitParentOrSignal(parentPid, func() { cleanupResidue(proxyPort) })
+			sysnet.WaitParentOrSignal(parentPid,
+				func() { cleanupResidue(proxyPort) },
+				func() { syncHostsBlock(domains) })
 			cleanupResidue(proxyPort) // 主进程退出后的最终清场, 幂等
 			sysnet.ClearGuard()
 		}
@@ -192,4 +196,22 @@ func cleanupResidue(proxyPort int) {
 	}
 	sysnet.RestoreGitProxy()
 	sysnet.CleanPackageManagerResidue(proxyPort)
+}
+
+// syncHostsBlock UU在场让位撤块, UU离场收回重写块(幂等)
+// 只动自家标记块, UU的#uu_acc条目不吞(见hosts.stripBlock); 主进程无管理员权限, 由守护子进程(管理员)执行
+func syncHostsBlock(domains []string) {
+	if uu.Detected() {
+		if hosts.Remove() == nil {
+			hosts.FlushDns()
+			log.Info("UU在场: hosts接管块已让位撤除")
+		}
+		return
+	}
+	if !hosts.IsApplied(domains) {
+		if hosts.Apply(domains) == nil {
+			hosts.FlushDns()
+			log.Info("UU离场: hosts接管块已恢复")
+		}
+	}
 }
