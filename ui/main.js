@@ -1,7 +1,7 @@
 // Kodkod UI: 页签 + 定时刷新
-const MAX_POINTS = 100; // 略多于窗口秒数, 保证满窗判定有余量
-const WINDOW_MS = 90000;
-const GRID_MS = 5000;
+const MAX_POINTS = 45; // 略多于窗口秒数, 保证满窗判定有余量
+const WINDOW_MS = 30000;
+const GRID_MS = 1000;
 const HOVER_RADIUS = 20; // 悬停判定距离(px)
 
 const state = {
@@ -122,7 +122,7 @@ function drawChart() {
     ctx.fillText(fmtAxisRate(rate), plot.left - 10, y);
   }
 
-  // 纵向网格: 5秒刻度, 标签自适应抽稀
+  // 纵向网格: 1秒刻度, 标签自适应抽稀
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
   const labelMs = Math.ceil((64 * WINDOW_MS) / plotWidth / GRID_MS) * GRID_MS;
