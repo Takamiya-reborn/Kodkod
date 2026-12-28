@@ -68,18 +68,45 @@ func newCustomTransport(cfg *config.DomainConfig, resolver ReverseResolver) *cus
 }
 
 // RoundTrip 实现传输接口, 连接期失败也记死IP防复用黑洞连接
+// 半死首枪(握手通但等不到响应头)对幂等请求透明重试一次, 此时连接池已清空, 重试即重新竞速
 func (t *customTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.inner.RoundTrip(req)
-	if err != nil && req.Context().Err() == nil {
-		t.lastMu.Lock()
-		addr := t.lastAddr
-		t.lastMu.Unlock()
-		if addr != nil {
-			t.markDead(addr)
-		}
-		t.inner.CloseIdleConnections()
+	if err == nil {
+		return resp, nil
 	}
-	return resp, err
+	t.onTripError(req)
+	if !retriable(req, resp) {
+		return resp, err
+	}
+	log.Debug("retry forward after upstream failure: %s %s", req.Method, req.Host)
+	return t.inner.RoundTrip(req)
+}
+
+// onTripError 失败记死最近拨号IP并清空连接池
+func (t *customTransport) onTripError(req *http.Request) {
+	if req.Context().Err() != nil {
+		return
+	}
+	t.lastMu.Lock()
+	addr := t.lastAddr
+	t.lastMu.Unlock()
+	if addr != nil {
+		t.markDead(addr)
+	}
+	t.inner.CloseIdleConnections()
+}
+
+// retriable 响应未开始且请求幂等可重放时允许重试
+func retriable(req *http.Request, resp *http.Response) bool {
+	if resp != nil || req.Context().Err() != nil {
+		return false
+	}
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return req.Body == nil || req.GetBody != nil
+	default:
+		return false
+	}
 }
 
 // setLastAddr 记录最近拨号成功的IP
