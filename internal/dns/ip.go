@@ -11,6 +11,7 @@ import (
 type IPAddressService struct {
 	mu      sync.Mutex
 	elapsed map[string]*elapsedEntry
+	probing map[string]bool // 后台探测中的key, 防并发探测风暴
 	client  *DnsClient
 	sniFor  func(domain string, addr net.IP) string
 }
@@ -25,18 +26,82 @@ type elapsedEntry struct {
 func NewIPAddressService(client *DnsClient, sniFor func(domain string, addr net.IP) string) *IPAddressService {
 	return &IPAddressService{
 		elapsed: make(map[string]*elapsedEntry),
+		probing: make(map[string]bool),
 		client:  client,
 		sniFor:  sniFor,
 	}
 }
 
-// GetAddresses 并行获取可连接IP并按延迟排序
+// GetAddresses 返回候选IP.
+// 探测不阻塞拨号路径: 延迟缓存全新鲜时同步排序返回, 否则立即回原始候选不等探测,
+// 探测转后台回填缓存; 半死IP(握手通数据不通)由传输层竞速拨号的握手失败自然淘汰
 func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 	addresses := s.client.Resolve(domain, port)
 	if len(addresses) == 0 {
 		return nil
 	}
-	// 并行测延迟
+	if s.allFresh(addresses, port) {
+		return s.measureAll(addresses, domain, port)
+	}
+	s.probeAsync(addresses, domain, port)
+	return addresses
+}
+
+// allFresh 候选是否全部在延迟缓存有效期内
+func (s *IPAddressService) allFresh(addresses []net.IP, port int) bool {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, addr := range addresses {
+		key := addr.String() + ":" + itoa(port)
+		c, ok := s.elapsed[key]
+		if !ok || now.After(c.expiry) {
+			return false
+		}
+	}
+	return true
+}
+
+// probeAsync 后台并行探测回填延迟缓存, 按key去重防并发探测风暴
+func (s *IPAddressService) probeAsync(addresses []net.IP, domain string, port int) {
+	now := time.Now()
+	targets := make([]net.IP, 0, len(addresses))
+	s.mu.Lock()
+	for _, addr := range addresses {
+		key := addr.String() + ":" + itoa(port)
+		if c, ok := s.elapsed[key]; ok && now.Before(c.expiry) {
+			continue
+		}
+		if s.probing[key] {
+			continue
+		}
+		s.probing[key] = true
+		targets = append(targets, addr)
+	}
+	s.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+	go func() {
+		var wg sync.WaitGroup
+		for _, addr := range targets {
+			wg.Add(1)
+			go func(a net.IP) {
+				defer wg.Done()
+				s.measure(a, domain, port)
+			}(addr)
+		}
+		wg.Wait()
+		s.mu.Lock()
+		for _, addr := range targets {
+			delete(s.probing, addr.String()+":"+itoa(port))
+		}
+		s.mu.Unlock()
+	}()
+}
+
+// measureAll 并行测延迟并按耗时升序排序
+func (s *IPAddressService) measureAll(addresses []net.IP, domain string, port int) []net.IP {
 	type item struct {
 		index   int
 		elapsed time.Duration
@@ -66,7 +131,7 @@ func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 			live[j], live[j-1] = live[j-1], live[j]
 		}
 	}
-	sorted := make([]net.IP, 0)
+	sorted := make([]net.IP, 0, len(live))
 	for _, li := range live {
 		sorted = append(sorted, addresses[li.index])
 	}
