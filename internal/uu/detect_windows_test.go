@@ -22,6 +22,21 @@ func TestIsUUProcessName(t *testing.T) {
 	}
 }
 
+func TestIsResidentService(t *testing.T) {
+	positive := []string{"uu_service.exe", "UU_SERVICE.EXE"}
+	for _, name := range positive {
+		if !isResidentService(name) {
+			t.Errorf("isResidentService(%q) = false, want true", name)
+		}
+	}
+	negative := []string{"uu.exe", "uu_ball.exe", "uu_service.dll", "service.exe", ""}
+	for _, name := range negative {
+		if isResidentService(name) {
+			t.Errorf("isResidentService(%q) = true, want false", name)
+		}
+	}
+}
+
 func TestMarkedIn(t *testing.T) {
 	cases := []struct {
 		name    string
