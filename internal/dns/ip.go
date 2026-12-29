@@ -33,33 +33,64 @@ func NewIPAddressService(client *DnsClient, sniFor func(domain string, addr net.
 }
 
 // GetAddresses 返回候选IP.
-// 探测不阻塞拨号路径: 延迟缓存全新鲜时同步排序返回, 否则立即回原始候选不等探测,
-// 探测转后台回填缓存; 半死IP(握手通数据不通)由传输层竞速拨号的握手失败自然淘汰
+// 探测不阻塞拨号路径: 缓存有可用知识时立即过滤已知死亡IP并按延迟排序, 未知者殿后;
+// 无任何知识时回原始候选; 探测始终转后台回填缓存, 淘汰半死IP(握手通数据不通)
 func (s *IPAddressService) GetAddresses(domain string, port int) []net.IP {
 	addresses := s.client.Resolve(domain, port)
 	if len(addresses) == 0 {
 		return nil
 	}
-	if s.allFresh(addresses, port) {
-		return s.measureAll(addresses, domain, port)
-	}
+	ordered, known := s.orderFromCache(addresses, port)
 	s.probeAsync(addresses, domain, port)
+	if known {
+		return ordered
+	}
 	return addresses
 }
 
-// allFresh 候选是否全部在延迟缓存有效期内
-func (s *IPAddressService) allFresh(addresses []net.IP, port int) bool {
+// orderFromCache 用未过期缓存条目过滤排序已知IP: 存活者按延迟升序在前, 未知者殿后,
+// 已知死亡者剔除; 全部记死时保留原始候选, 交由传输层复活机制清失败记忆重拨
+func (s *IPAddressService) orderFromCache(addresses []net.IP, port int) ([]net.IP, bool) {
 	now := time.Now()
+	type item struct {
+		ip      net.IP
+		elapsed time.Duration
+	}
+	alive := make([]item, 0, len(addresses))
+	unknown := make([]net.IP, 0, len(addresses))
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	known := false
 	for _, addr := range addresses {
 		key := addr.String() + ":" + itoa(port)
 		c, ok := s.elapsed[key]
 		if !ok || now.After(c.expiry) {
-			return false
+			unknown = append(unknown, addr)
+			continue
+		}
+		known = true
+		if c.elapsed < maxDuration {
+			alive = append(alive, item{addr, c.elapsed})
 		}
 	}
-	return true
+	s.mu.Unlock()
+	if !known {
+		return nil, false
+	}
+	if len(alive) == 0 {
+		// 全部记死: 保留原始候选, 让 dialCandidates 的复活分支清失败记忆重拨
+		return addresses, true
+	}
+	for i := 1; i < len(alive); i++ {
+		for j := i; j > 0 && alive[j].elapsed < alive[j-1].elapsed; j-- {
+			alive[j], alive[j-1] = alive[j-1], alive[j]
+		}
+	}
+	out := make([]net.IP, 0, len(addresses))
+	for _, it := range alive {
+		out = append(out, it.ip)
+	}
+	out = append(out, unknown...)
+	return out, true
 }
 
 // probeAsync 后台并行探测回填延迟缓存, 按key去重防并发探测风暴
@@ -100,44 +131,6 @@ func (s *IPAddressService) probeAsync(addresses []net.IP, domain string, port in
 	}()
 }
 
-// measureAll 并行测延迟并按耗时升序排序
-func (s *IPAddressService) measureAll(addresses []net.IP, domain string, port int) []net.IP {
-	type item struct {
-		index   int
-		elapsed time.Duration
-	}
-	results := make([]item, len(addresses))
-	var wg sync.WaitGroup
-	for i, addr := range addresses {
-		wg.Add(1)
-		go func(idx int, a net.IP) {
-			defer wg.Done()
-			results[idx] = item{idx, s.measure(a, domain, port)}
-		}(i, addr)
-	}
-	wg.Wait()
-	live := make([]item, 0)
-	for _, r := range results {
-		if r.elapsed < maxDuration {
-			live = append(live, r)
-		}
-	}
-	if len(live) == 0 {
-		// 测速全挂不代表拨号全挂, 保底返回原始候选
-		return addresses
-	}
-	for i := 1; i < len(live); i++ {
-		for j := i; j > 0 && live[j].elapsed < live[j-1].elapsed; j-- {
-			live[j], live[j-1] = live[j-1], live[j]
-		}
-	}
-	sorted := make([]net.IP, 0, len(live))
-	for _, li := range live {
-		sorted = append(sorted, addresses[li.index])
-	}
-	return sorted
-}
-
 // Invalidate 清空延迟缓存
 func (s *IPAddressService) Invalidate() {
 	s.mu.Lock()
@@ -161,7 +154,8 @@ func (s *IPAddressService) measure(addr net.IP, domain string, port int) time.Du
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(addr.String(), itoa(port)), 5*time.Second)
 	elapsed := time.Since(start)
-	entry := &elapsedEntry{expiry: time.Now().Add(1 * time.Minute)}
+	// 成功条目3分钟有效, 失败条目各分支覆写为1分钟, 减少排序知识失效的窗口期
+	entry := &elapsedEntry{expiry: time.Now().Add(3 * time.Minute)}
 	if err != nil {
 		entry.elapsed = maxDuration
 		entry.expiry = time.Now().Add(1 * time.Minute)

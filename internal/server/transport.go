@@ -78,6 +78,14 @@ func (t *customTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !retriable(req, resp) {
 		return resp, err
 	}
+	// 首次尝试可能已消费请求体, 重放前必须回卷, 否则带body的请求会发出空body
+	if req.GetBody != nil {
+		body, bodyErr := req.GetBody()
+		if bodyErr != nil {
+			return resp, err
+		}
+		req.Body = body
+	}
 	log.Debug("retry forward after upstream failure: %s %s", req.Method, req.Host)
 	return t.inner.RoundTrip(req)
 }
