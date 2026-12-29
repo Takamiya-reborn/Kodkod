@@ -132,6 +132,20 @@ func (e *Engine) ensureClientTakeover() {
 	// 让位前先清自家残块(能直清则清, 清不掉交守护兜底/uninstall/下次启动自愈)
 	if uu.Detected() {
 		e.removeStaleBlock(nil)
+		if hosts.HasBlock() {
+			// 直清失败(无管理员权限)时提权补一刀: 残块置顶先到先得劫持解析,
+			// 而让位模式没有443监听, 残块域名一律拒连, 比一次UAC授权严重
+			if hosts.ElevateRemove() == nil {
+				for i := 0; i < 60; i++ {
+					time.Sleep(500 * time.Millisecond)
+					if !hosts.HasBlock() {
+						break
+					}
+				}
+			} else {
+				log.Warn("UU让位: hosts残块提权清除被拒绝, 残块域名可能拒连")
+			}
+		}
 		log.Info("UU加速器在场, kodkod让出hosts接管, 仅代理模式生效")
 		return
 	}
@@ -178,6 +192,7 @@ func (e *Engine) ensureClientTakeover() {
 }
 
 // watchUU 运行中监测UU进出场, 通知守护子进程让位/收回hosts块(免UAC)
+// 每5秒一次进程快照枚举(约6ms, 实测): UU写hosts必在主进程启动之后, 5秒级让位先于其落笔
 // 守护已死时: 让位方向有权限则直清兜底, 收回方向守零UAC原则只能等下次启动
 func (e *Engine) watchUU() {
 	last := false
@@ -189,7 +204,7 @@ func (e *Engine) watchUU() {
 			return
 		}
 		e.mu.Unlock()
-		now := uu.Detected()
+		now := uu.Running()
 		if now == last {
 			continue
 		}
