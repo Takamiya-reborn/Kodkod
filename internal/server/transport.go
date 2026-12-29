@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -42,6 +44,9 @@ type customTransport struct {
 
 // deadIPPeriod 失败IP的记忆时长
 const deadIPPeriod = 3 * time.Minute
+
+// probeTimeout 胜出连接数据通路验证限时, 需小于ResponseHeaderTimeout
+const probeTimeout = 4 * time.Second
 
 // errNotAttempted 候选全被跳过, 未实际连接
 var errNotAttempted = errors.New("no candidate attempted")
@@ -173,6 +178,39 @@ func (t *customTransport) invalidateResolver() {
 	}
 }
 
+// probeWinner 胜出连接的HTTP往返验证, 淘汰握手通数据不通的半死边缘
+// 半死边缘握手最快, 纯握手竞速下必然以5秒响应头超时代价胜出, 必须用往返证明数据通路
+// HEAD无请求体无响应体, 任意状态码均可证明通路; 完成且无残留缓冲时连接干净可复用
+func probeWinner(conn net.Conn, host string) error {
+	conn.SetDeadline(newProbeDeadline())
+	defer conn.SetDeadline(time.Time{})
+	request := "HEAD / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: kodkod-probe\r\nConnection: keep-alive\r\n\r\n"
+	if _, err := conn.Write([]byte(request)); err != nil {
+		return err
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodHead})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	// HEAD响应无body, Copy为防御性兜底
+	io.Copy(io.Discard, resp.Body)
+	if reader.Buffered() > 0 {
+		return errors.New("probe response left buffered data")
+	}
+	// 服务端声明close后连接不可复用, 让位下一个候选
+	if resp.Close {
+		return errors.New("probe response closed connection")
+	}
+	return nil
+}
+
+// newProbeDeadline 探针截止时刻
+func newProbeDeadline() time.Time {
+	return time.Now().Add(probeTimeout)
+}
+
 // raceDialAll 并发拨号全部候选, 首个成功者胜出, 其余连接关闭
 // 黑洞IP只拖慢自己那一路, 整体耗时受限于单次拨号超时而非候选数
 func raceDialAll(dial func(net.IP) (net.Conn, error), addresses []net.IP) (net.Conn, net.IP, error) {
@@ -276,7 +314,18 @@ func (t *customTransport) dialReal(network string, host string, port string, wra
 		if dialErr != nil {
 			return nil, dialErr
 		}
-		return t.wrapReal(conn, wrap)
+		wrapped, wrapErr := t.wrapReal(conn, wrap)
+		if wrapErr != nil {
+			return nil, wrapErr
+		}
+		// 兜底连接同样验证数据通路(TLS或80端口明文), 半死边缘不因回落而漏网
+		if wrap != nil || parsePort(port) == 80 {
+			if probeErr := probeWinner(wrapped, host); probeErr != nil {
+				wrapped.Close()
+				return nil, probeErr
+			}
+		}
+		return wrapped, nil
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		return dialOne(ip)
@@ -328,7 +377,19 @@ func (t *customTransport) dialPlain(ctx context.Context, network string, address
 	}
 	return t.dialCandidates(host, port, portNum,
 		func(addr net.IP) (net.Conn, error) {
-			return net.DialTimeout(network, net.JoinHostPort(addr.String(), port), 10*time.Second)
+			conn, dialErr := net.DialTimeout(network, net.JoinHostPort(addr.String(), port), 10*time.Second)
+			if dialErr != nil {
+				return nil, dialErr
+			}
+			// 80端口胜者同样验证数据通路
+			if portNum == 80 {
+				if probeErr := probeWinner(conn, host); probeErr != nil {
+					conn.Close()
+					t.markDead(addr)
+					return nil, probeErr
+				}
+			}
+			return conn, nil
 		},
 		func() (net.Conn, error) {
 			return t.dialReal(network, host, port, nil)
@@ -380,8 +441,14 @@ func (t *customTransport) dialTLSContext(ctx context.Context, network string, ad
 				conn.Close()
 				return nil, hsErr
 			}
+			// 握手最快≠数据可达, 胜者先完成HEAD往返验证再接管连接
+			if probeErr := probeWinner(tlsConn, host); probeErr != nil {
+				tlsConn.Close()
+				t.markDead(addr)
+				return nil, probeErr
+			}
 			// 握手完成清deadline, 连接交回连接池
-			conn.SetDeadline(time.Time{})
+			tlsConn.SetDeadline(time.Time{})
 			t.revive(addr)
 			return tlsConn, nil
 		},
