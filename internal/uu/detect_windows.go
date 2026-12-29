@@ -1,26 +1,21 @@
 package uu
 
 import (
-	"os"
 	"strings"
 	"unsafe"
 
-	"github.com/Takamiya-reborn/kodkod/internal/hosts"
 	"golang.org/x/sys/windows"
 )
 
 // UU加速器在场检测: 全程只读零残留, 供kodkod让位判断
-// 判据(任一命中): UU加速进程在运行(主进程uu.exe与uu_家族, 排除常驻服务uu_service.exe),
-// hosts文件存在UU标记(#uu_acc, 含停用条目)
-// uu_service.exe是开机自启的Windows服务, 只要装着UU就常驻, 把它算在场会让kodkod永远让出hosts;
-// 真正加速时主进程与hosts标记必现其一, watchUU轮询5秒内让位, 竞态窗口可忽略
-
-// uuHostsMarker hosts条目里UU的标记(活动条目尾部与停用条目注释都带)
-const uuHostsMarker = "#uu_acc"
+// 判据: UU加速进程在运行(主进程uu.exe与uu_家族, 排除常驻服务uu_service.exe)
+// uu_service.exe是开机自启的Windows服务, 只要装着UU就常驻, 把它算在场会让kodkod永远让出hosts
+// hosts标记(#uu_acc)不可作判据: UU退出后停用条目与残留活动条目永久留在hosts(实测),
+// 按标记判定会永远误报在场; UU写hosts必在其主进程启动之后, 进程判据足以覆盖竞态窗口
 
 // Detected UU加速器是否在场
 func Detected() bool {
-	return Running() || Marked()
+	return Running()
 }
 
 // isUUProcessName 进程名是否属于UU家族(纯函数供测试)
@@ -57,16 +52,4 @@ func Running() bool {
 	}
 }
 
-// Marked hosts文件是否含UU标记
-func Marked() bool {
-	data, err := os.ReadFile(hosts.Path())
-	if err != nil {
-		return false
-	}
-	return markedIn(string(data))
-}
-
-// markedIn hosts内容是否含UU标记(纯函数供测试)
-func markedIn(content string) bool {
-	return strings.Contains(content, uuHostsMarker)
-}
+// Marked 已废弃: hosts标记会因UU残留条目永久误报, 在场判定只认进程, 见文件头注释

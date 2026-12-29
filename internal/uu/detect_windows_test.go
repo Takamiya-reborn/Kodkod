@@ -37,21 +37,5 @@ func TestIsResidentService(t *testing.T) {
 	}
 }
 
-func TestMarkedIn(t *testing.T) {
-	cases := []struct {
-		name    string
-		content string
-		want    bool
-	}{
-		{"active", "151.101.192.204 ocsp.buypass.com #uu_acc\n", true},
-		{"disabled", "# 151.101.192.204 ocsp.buypass.com #uu_acc\n", true},
-		{"kodkod block only", "# >>> Kodkod accelerator (auto) >>>\n127.0.0.1 store.steampowered.com\n# <<< Kodkod accelerator (auto) <<<\n", false},
-		{"empty", "", false},
-		{"other comment", "# some tool entry\n", false},
-	}
-	for _, tc := range cases {
-		if got := markedIn(tc.content); got != tc.want {
-			t.Errorf("markedIn(%s) = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
+// hosts标记检测已删除: UU退出后停用条目与残留活动条目永久留在hosts, 按标记判定永远误报,
+// 在场判定只认进程(见detect_windows.go文件头注释)
