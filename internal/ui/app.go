@@ -142,6 +142,13 @@ func (a *App) OpenHostsLocation() {
 	}
 }
 
+// OpenEnvVarsEditor 打开Windows环境变量编辑器(用户级+系统级)
+func (a *App) OpenEnvVarsEditor() {
+	if err := exec.Command("rundll32", "sysdm.cpl,EditEnvironmentVariables").Start(); err != nil {
+		log.Warn("open env editor failed: %v", err)
+	}
+}
+
 // RequestQuit 标记显式退出, 绕过窗口隐藏
 func RequestQuit(ctx context.Context) {
 	exitRequested.Store(true)

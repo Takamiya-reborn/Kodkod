@@ -4,6 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 // 镜像源与官方源常量
@@ -20,6 +24,11 @@ const (
 	electronMirror = "https://npmmirror.com/mirrors/electron/"
 	// electronBuilderBinariesMirror electron-builder二进制镜像(npmmirror)
 	electronBuilderBinariesMirror = "https://npmmirror.com/mirrors/electron-builder-binaries/"
+	// electronMirrorEnv / electronBuilderBinariesMirrorEnv 镜像环境变量名
+	electronMirrorEnv                = "ELECTRON_MIRROR"
+	electronBuilderBinariesMirrorEnv = "ELECTRON_BUILDER_BINARIES_MIRROR"
+	// envRegistryPath HKCU下用户环境变量所在键
+	envRegistryPath = "Environment"
 )
 
 // 包级快照: 单实例进程内使用, 记录接管前的原值(空串=接管前无此键)与文件是否接管前已存在
@@ -29,6 +38,9 @@ var (
 	pipSnapshot   = map[string]string{}
 	npmrcExisted  bool
 	pipExisted    bool
+
+	// sendMessageTimeout user32的SendMessageTimeoutW, 广播环境变量变更用
+	sendMessageTimeout = windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageTimeoutW")
 )
 
 // TakeOverPackageManager 接管npm/pip配置: proxy/https-proxy与pip proxy无条件接管,
@@ -40,6 +52,7 @@ func TakeOverPackageManager(port int) {
 	pkgmgrTaken = true
 	takeOverNpmrc(port)
 	takeOverPipIni(port)
+	EnsureElectronMirrorEnv()
 }
 
 // RestorePackageManager 按快照精确还原npm/pip配置, 幂等可重复调用
@@ -81,21 +94,8 @@ func takeOverNpmrc(port int) {
 		}
 		lines = setNpmKey(lines, key, addr(port))
 	}
-	// electron二进制在postinstall里直连GitHub, 不经npm代理也不信任系统证书库, 不走镜像几乎必超时;
-	// 仅未配置时写入, 用户已配置则尊重用户
-	for _, m := range [...]struct{ key, url string }{
-		{"electron_mirror", electronMirror},
-		{"electron_builder_binaries_mirror", electronBuilderBinariesMirror},
-	} {
-		if _, ok := npmrcSnapshot[m.key]; ok {
-			continue
-		}
-		if npmValue(getNpmKey(lines, m.key)) != "" {
-			continue
-		}
-		npmrcSnapshot[m.key] = ""
-		lines = setNpmKey(lines, m.key, m.url)
-	}
+	// electron镜像不再写npmrc(改走用户环境变量EnsureElectronMirrorEnv常驻补写):
+	// electron_mirror不是npm认识的键, npm 11+每次执行都告警Unknown user config
 	// registry 仅官方源/未配置时切镜像, 用户自定义源一律不动
 	if v := npmValue(getNpmKey(lines, "registry")); v == "" || isNpmOfficial(v) {
 		if _, snapshotted := npmrcSnapshot["registry"]; !snapshotted {
@@ -261,6 +261,82 @@ func cleanPipIniResidue(port int) {
 	if dirty {
 		_ = os.WriteFile(path, []byte(joinLines(lines)), 0o644)
 	}
+}
+
+// electronEnvSpec 镜像环境变量定义
+type electronEnvSpec struct {
+	name string
+	url  string
+}
+
+// electronEnvSpecs electron镜像环境变量与默认值。
+// 镜像不走npmrc——electron_mirror不是npm认识的键, npm 11+每次执行都告警
+// Unknown user config, npm 12起不再传递未知键; 环境变量是@electron/get
+// (ELECTRON_MIRROR)与electron-builder(ELECTRON_BUILDER_BINARIES_MIRROR)
+// 官方支持的通道
+var electronEnvSpecs = []electronEnvSpec{
+	{electronMirrorEnv, electronMirror},
+	{electronBuilderBinariesMirrorEnv, electronBuilderBinariesMirror},
+}
+
+// EnsureElectronMirrorEnv 常驻写入electron镜像环境变量: 仅未设置时补默认值,
+// 已有值(含用户自定义)则尊重用户。不做退出还原——镜像配置作为持久设置,
+// 设置页提供打开Windows环境变量编辑器的入口供人工维护
+func EnsureElectronMirrorEnv() {
+	dirty := false
+	for _, s := range electronEnvSpecs {
+		if v, ok := getEnvVarValue(s.name); ok && strings.TrimSpace(v) != "" {
+			continue
+		}
+		if setEnvVarValue(s.name, s.url) {
+			dirty = true
+		}
+	}
+	if dirty {
+		broadcastEnvChange()
+	}
+}
+
+// getEnvVarValue 读HKCU\Environment单个值, 不存在返回ok=false
+func getEnvVarValue(name string) (string, bool) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, envRegistryPath, registry.QUERY_VALUE)
+	if err != nil {
+		return "", false
+	}
+	defer key.Close()
+	v, _, err := key.GetStringValue(name)
+	if err != nil {
+		return "", false
+	}
+	return v, true
+}
+
+// setEnvVarValue 写HKCU\Environment单个值
+func setEnvVarValue(name string, value string) bool {
+	key, err := registry.OpenKey(registry.CURRENT_USER, envRegistryPath, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return false
+	}
+	defer key.Close()
+	return key.SetStringValue(name, value) == nil
+}
+
+// broadcastEnvChange 广播WM_SETTINGCHANGE(Environment), Explorer收到后新开的
+// 终端/进程才能读到新环境变量; 已开着的终端不重读, 属系统行为
+func broadcastEnvChange() {
+	name, err := windows.UTF16PtrFromString("Environment")
+	if err != nil {
+		return
+	}
+	_, _, _ = sendMessageTimeout.Call(
+		0xFFFF, // HWND_BROADCAST
+		0x001A, // WM_SETTINGCHANGE
+		0, 0,
+		0x0002, // SMTO_ABORTIFHUNG
+		2000,   // 毫秒, 挂死窗口直接跳过
+		0,
+		uintptr(unsafe.Pointer(name)),
+	)
 }
 
 // npmrcPath ~/.npmrc路径, 取不到主目录返回空串

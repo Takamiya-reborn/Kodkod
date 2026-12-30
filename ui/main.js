@@ -367,6 +367,15 @@ function refreshSettings() {
   });
 }
 
+// 环境变量入口: 打开Windows环境变量编辑器
+function setupOpenEnvEditor() {
+  el("open-env-editor").addEventListener("click", function () {
+    window.go.ui.App.OpenEnvVarsEditor().catch(function (err) {
+      console.error("Failed to open env editor:", err);
+    });
+  });
+}
+
 // 域名族面板: 每族一行
 function fillDomainGroups(groups) {
   const detail = el("domains-detail-list");
@@ -437,6 +446,7 @@ window.addEventListener("load", function () {
   setupRemoveHosts();
   setupOpenHostsFolder();
   setupInstallCert();
+  setupOpenEnvEditor();
   setupExpandableCard("setting-dns-card", "dns-detail");
   setupExpandableCard("setting-domains-card", "domains-detail");
   setupChartHover();

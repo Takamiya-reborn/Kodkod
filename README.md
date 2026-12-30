@@ -14,7 +14,7 @@
 - **Steam 商店连接不稳定**：商店走 Akamai 边缘，边缘 IP 由 DNS 动态分配，可能整批被墙（实测国内外 DNS 源会同时返回全部黑洞的边缘），时通时断，取决于实际网络情况；打不开时等几分钟重试（边缘轮换后可自行恢复），持续打不开需采用真正的加速器
 - **steamcommunity.com 社区页无法优化**：DNS 污染 + SNI 阻断 + Valve IP 概率丢包，直连无解，需采用真正的加速器，加速器都有专线，可以从根本上解决问题，而且加速器加速商店都是免费的
 - **OneDrive 个人版同步卡住/文件服务器连不上**：同步数据面（`*.files.1drv.com` / `microsoftpersonalcontent.com`）被污染或丢包，kodkod 多源解析选优后直连；企业版走 SharePoint，暂未覆盖
-- **npm/PyPI/Electron 依赖拉取提速**：npm 不读系统代理也不信任系统证书库，kodkod 启动临时接管 `~/.npmrc`（proxy/https-proxy 代理 + registry 临时切 npmmirror，仅当前是官方源时 + `electron_mirror`/`electron_builder_binaries_mirror` 指向 npmmirror，仅未配置时）与 `pip.ini`（proxy 代理 + index-url 临时切清华 TUNA，仅当前是官方源时），退出恢复原配置；Electron 二进制在 postinstall 里直连 GitHub Releases，代理与证书接管都够不着，不走镜像几乎必超时；registry.npmjs.org / pypi.org / files.pythonhosted.org 流量走多源解析+IP 竞速直连隧道（不 MITM，Node/pip 自带 CA 包）
+- **npm/PyPI/Electron 依赖拉取提速**：npm 不读系统代理也不信任系统证书库，kodkod 启动临时接管 `~/.npmrc`（proxy/https-proxy 代理 + registry 临时切 npmmirror，仅当前是官方源时）与 `pip.ini`（proxy 代理 + index-url 临时切清华 TUNA，仅当前是官方源时），退出恢复原配置；Electron 镜像不走 .npmrc（`electron_mirror` 不是 npm 认识的键，npm 11+ 每次告警 Unknown user config，npm 12 起不再传递），改常驻写入用户环境变量 `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` 指向 npmmirror（@electron/get 与 electron-builder 官方通道，仅未设置时补默认值，不退出还原），设置页"环境变量"提供打开 Windows 环境变量编辑器的入口供人工维护；Electron 二进制在 postinstall 里直连 GitHub Releases，代理与证书接管都够不着，不走镜像几乎必超时；registry.npmjs.org / pypi.org / files.pythonhosted.org 流量走多源解析+IP 竞速直连隧道（不 MITM，Node/pip 自带 CA 包）
 
 ## 构建
 
