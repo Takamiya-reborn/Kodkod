@@ -284,10 +284,15 @@ function nearCurve(pts, x, y) {
   return false;
 }
 
+let latestLogs = [];
+
 function refreshLogs() {
   window.go.ui.App.GetLogs().then(function (logs) {
     if (!logs) return;
+    latestLogs = logs;
     const container = el("log-list");
+    // 仅当原本贴着底部时才跟随最新日志, 上翻看历史时不被打断
+    const stick = container.scrollHeight - container.scrollTop - container.clientHeight < 40;
     container.innerHTML = "";
     for (const line of logs) {
       const div = document.createElement("div");
@@ -303,10 +308,43 @@ function refreshLogs() {
       div.appendChild(document.createTextNode(line.text));
       container.appendChild(div);
     }
-    container.scrollTop = container.scrollHeight;
+    if (stick) container.scrollTop = container.scrollHeight;
   }).catch(function (err) {
     console.error("Failed to refresh logs:", err);
   });
+}
+
+// 日志复制: 拼成与页面一致的 "时间 [级别] 内容" 文本写入剪贴板
+function copyLogs() {
+  if (!latestLogs.length) return;
+  const text = latestLogs.map(function (line) {
+    return line.time + " [" + line.level + "] " + line.text;
+  }).join("\n");
+  const done = function () {
+    const btn = el("copy-logs");
+    btn.classList.add("copied");
+    setTimeout(function () { btn.classList.remove("copied"); }, 1200);
+  };
+  const fallback = function () {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    try { document.execCommand("copy"); done(); } catch (err) { console.error("Failed to copy logs:", err); }
+    document.body.removeChild(area);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, fallback);
+  } else {
+    fallback();
+  }
+}
+
+// 日志复制按钮绑定
+function setupCopyLogs() {
+  el("copy-logs").addEventListener("click", copyLogs);
 }
 
 // 设置页: 只读信息+证书入口
@@ -394,6 +432,7 @@ function setupTabs() {
 
 window.addEventListener("load", function () {
   setupTabs();
+  setupCopyLogs();
   setupRemoveCert();
   setupRemoveHosts();
   setupOpenHostsFolder();

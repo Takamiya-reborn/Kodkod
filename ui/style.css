@@ -110,6 +110,61 @@ body {
 }
 
 /* ===== 日志页 ===== */
+/* 列内滚动: 日志区独立滚动, 复制按钮悬浮右上不占高度 */
+#page-logs.active {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.log-toolbar {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 10;
+}
+
+.log-action {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  font-family: inherit;
+  border-radius: 9px;
+  border: none;
+  background: var(--accent-soft);
+  color: var(--accent);
+  /* 悬浮于日志之上, 加阴影与文字区分层 */
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.log-action svg {
+  width: 19px;
+  height: 19px;
+}
+
+.log-action:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+.log-action.copied {
+  background: var(--accent-soft);
+  color: var(--ok);
+}
+
+#page-logs #log-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .log-line {
   font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 12px;
