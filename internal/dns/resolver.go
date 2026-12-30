@@ -125,7 +125,7 @@ func (r *DomainResolver) TestSpeed() {
 		old := r.endpoints[key]
 		r.endpoints[key] = newAddrs
 		r.mu.Unlock()
-		if changed(old, newAddrs) {
+		if len(newAddrs) > 0 && changed(old, newAddrs) {
 			log.Info("speed test updated %s:%d", host, port)
 		}
 	}

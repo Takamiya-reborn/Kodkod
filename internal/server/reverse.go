@@ -12,6 +12,7 @@ import (
 
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/config"
+	"github.com/Takamiya-reborn/kodkod/internal/dns"
 	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/Takamiya-reborn/kodkod/internal/stats"
 )
@@ -75,6 +76,11 @@ func logForwardError(r *http.Request, err error) {
 	}
 	if r != nil && strings.HasSuffix(hostname(r.Host), ".invalid") {
 		log.Debug("forward probe rejected: %s", r.Host)
+		return
+	}
+	// IPv6协议族不可达属环境状态而非服务故障(如NCSI纯IPv6探测域), 静默降级
+	if r != nil && errors.Is(err, dns.ErrFamilyUnavailable) {
+		log.Debug("forward unreachable by address family: %s", r.Host)
 		return
 	}
 	log.Error("forward error: %v", err)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Takamiya-reborn/kodkod/internal/config"
+	"github.com/Takamiya-reborn/kodkod/internal/dns"
 	"github.com/Takamiya-reborn/kodkod/internal/log"
 )
 
@@ -233,6 +234,7 @@ func raceDialAll(dial func(net.IP) (net.Conn, error), addresses []net.IP) (net.C
 	for i := 0; i < len(addresses); i++ {
 		r := <-results
 		if r.err != nil {
+			dns.NoteDialFailure(r.addr, r.err)
 			lastErr = r.err
 			continue
 		}
@@ -295,9 +297,16 @@ func (t *customTransport) dialCandidates(host string, port string, portNum int, 
 		}
 	}
 	if len(addresses) == 0 {
+		if dns.IPv6Unavailable() {
+			// 解析结果被IPv6不可达记忆清空: 该域名仅剩AAAA, 兜底也只会解析出AAAA, 快速失败
+			return nil, fmt.Errorf("%w: %s", dns.ErrFamilyUnavailable, host)
+		}
 		return fallback()
 	}
-	t.invalidateResolver()
+	// 协议族不可达导致的失败不是解析质量问题, 不清测速缓存, 免得殃及全站排序
+	if !dns.IPv6Unavailable() {
+		t.invalidateResolver()
+	}
 	// 候选全败/全死: 回落系统解析直连, DoH/TCP源给出黑洞边缘时不至于整站不可用
 	if fbConn, fbErr := fallback(); fbErr == nil {
 		log.Debug("fallback dial via system resolution: %s", host)
@@ -347,7 +356,12 @@ func (t *customTransport) dialReal(network string, host string, port string, wra
 	if len(addresses) == 0 {
 		return nil, fmt.Errorf("no usable address for %s", host)
 	}
-	conn, _, err := raceDialAll(dialOne, addresses)
+	usable := dns.FilterAddresses(addresses)
+	if len(usable) == 0 {
+		// 系统解析仅剩纯IPv6且IPv6处于不可达记忆期: 快速失败, 不撞无路由拨号
+		return nil, fmt.Errorf("%w: %s", dns.ErrFamilyUnavailable, host)
+	}
+	conn, _, err := raceDialAll(dialOne, usable)
 	return conn, err
 }
 

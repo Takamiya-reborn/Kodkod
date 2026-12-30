@@ -78,7 +78,8 @@ func (c *DnsClient) Resolve(domain string, port int) []net.IP {
 	for _, ips := range results {
 		add(ips)
 	}
-	return result
+	// IPv6不可达记忆期内剔除AAAA候选, 探测与拨号不再撞无路由黑洞
+	return FilterAddresses(result)
 }
 
 // ClearCache 清空查询缓存, 强制重新解析

@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Takamiya-reborn/kodkod/internal/cert"
 	"github.com/Takamiya-reborn/kodkod/internal/config"
+	"github.com/Takamiya-reborn/kodkod/internal/dns"
 	"github.com/Takamiya-reborn/kodkod/internal/log"
 	"github.com/Takamiya-reborn/kodkod/internal/stats"
 )
@@ -142,7 +144,12 @@ func raceDial(host string) (net.Conn, error) {
 			}
 		}
 	}
-	return raceDialIPs(addresses, port)
+	usable := dns.FilterAddresses(addresses)
+	if len(usable) == 0 {
+		// 系统解析仅剩纯IPv6且IPv6处于不可达记忆期: 快速失败, 不撞无路由拨号
+		return nil, fmt.Errorf("%w: %s", dns.ErrFamilyUnavailable, host)
+	}
+	return raceDialIPs(usable, port)
 }
 
 // raceDialResolved Tunnel域名多源解析竞速拨号: 解析器候选IP并行竞速,
@@ -166,19 +173,21 @@ func raceDialResolved(host string, resolver ReverseResolver) (net.Conn, error) {
 func raceDialIPs(addresses []net.IP, port string) (net.Conn, error) {
 	type result struct {
 		conn net.Conn
+		addr net.IP
 		err  error
 	}
 	results := make(chan result, len(addresses))
 	for _, addr := range addresses {
 		go func(a net.IP) {
 			conn, dialErr := net.DialTimeout("tcp", net.JoinHostPort(a.String(), port), 5*time.Second)
-			results <- result{conn: conn, err: dialErr}
+			results <- result{conn: conn, addr: a, err: dialErr}
 		}(addr)
 	}
 	var firstErr error
 	for i := range addresses {
 		r := <-results
 		if r.err != nil {
+			dns.NoteDialFailure(r.addr, r.err)
 			if firstErr == nil {
 				firstErr = r.err
 			}
