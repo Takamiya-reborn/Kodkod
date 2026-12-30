@@ -19,9 +19,6 @@ import (
 
 // TlsServer HTTPS 反向代理（443）
 type TlsServer struct {
-	cfg      *config.Config
-	certs    *cert.Service
-	resolver ReverseResolver
 }
 
 // ReverseResolver 域名解析接口
@@ -158,9 +155,4 @@ func resolveDestination(scheme string, host string, destination string, path str
 		target = target + "?" + query
 	}
 	return target
-}
-
-// transport 生成自定义传输层
-func (s *Server) transport(cfg *config.DomainConfig, scheme string) http.RoundTripper {
-	return transportFor(cfg, s.resolver)
 }

@@ -278,7 +278,7 @@ func (t *customTransport) raceCandidates(dial func(net.IP) (net.Conn, error), ad
 
 // dialCandidates 解析并并发竞速候选IP; 全部在失败记忆中时复活重试一次,
 // 实拨全败则失效测速缓存并回落系统解析直连, 不做串行重试防黑洞挂死
-func (t *customTransport) dialCandidates(host string, port string, portNum int, dial func(net.IP) (net.Conn, error), fallback func() (net.Conn, error)) (net.Conn, error) {
+func (t *customTransport) dialCandidates(host string, _ string, portNum int, dial func(net.IP) (net.Conn, error), fallback func() (net.Conn, error)) (net.Conn, error) {
 	// .invalid探测域名直接拒绝
 	if strings.HasSuffix(strings.ToLower(host), ".invalid") {
 		return nil, fmt.Errorf("probe host rejected: %s", host)
