@@ -35,6 +35,7 @@
 ## 注意
 
 - 与 Clash/V2Ray 等代理软件二选一，kodkod 启动会覆盖系统代理（退出恢复）
+- 浏览器代理切换类插件（SwitchyOmega 等）会覆盖系统代理且 kodkod 无法从外部修改，此类插件需切到"系统代理"模式才会走 kodkod；纯 DNS 污染类问题不受影响（hosts 接管在 DNS 层，仍生效）
 - Firefox 需手动导入信任根中的 `kodkod.crt`
 - SSH (git@github.com) 和 git:// 协议不经代理，不优化
 - npm publish 前先退出 kodkod：运行期间 registry 被临时切到镜像，镜像不接受发布，退出即恢复官方源
