@@ -121,7 +121,7 @@ body {
 .log-toolbar {
   position: absolute;
   top: 12px;
-  right: 16px;
+  right: 34px; /* 让开日志列表滚动条(内边距14px+滚动条约17px) */
   z-index: 10;
 }
 
