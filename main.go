@@ -99,6 +99,7 @@ func main() {
 		sysnet.Restore()
 		sysnet.RestoreGitProxy()
 		sysnet.CleanPackageManagerResidue(38457)
+		sysnet.RemoveElectronMirrorEnv()
 		sysnet.ClearGuard()
 		if err := hosts.Remove(); err != nil {
 			// 非管理员shell清不了hosts, 弹UAC子进程清

@@ -297,6 +297,31 @@ func EnsureElectronMirrorEnv() {
 	}
 }
 
+// RemoveElectronMirrorEnv 拔U盘: 删kodkod补的electron镜像环境变量,
+// 仅值等于默认镜像URL时删(说明是kodkod写入的), 用户自定义值不动。
+// 供uninstall调用, 补上常驻写入侧的卸载闭环
+func RemoveElectronMirrorEnv() {
+	dirty := false
+	for _, s := range electronEnvSpecs {
+		v, ok := getEnvVarValue(s.name)
+		if !ok || v != s.url {
+			continue
+		}
+		key, err := registry.OpenKey(registry.CURRENT_USER, envRegistryPath, registry.SET_VALUE)
+		if err != nil {
+			continue
+		}
+		err = key.DeleteValue(s.name)
+		key.Close()
+		if err == nil {
+			dirty = true
+		}
+	}
+	if dirty {
+		broadcastEnvChange()
+	}
+}
+
 // getEnvVarValue 读HKCU\Environment单个值, 不存在返回ok=false
 func getEnvVarValue(name string) (string, bool) {
 	key, err := registry.OpenKey(registry.CURRENT_USER, envRegistryPath, registry.QUERY_VALUE)
