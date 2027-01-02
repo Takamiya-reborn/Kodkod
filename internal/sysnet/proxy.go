@@ -15,7 +15,6 @@ const savedPacKey = "AutoConfigURLSaved"
 // IE 代理注册表路径
 const registryPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 
-
 // getProxyEnable 读ProxyEnable, 兼容REG_SZ/REG_DWORD
 func getProxyEnable() string {
 	if v := getRegistryValue(registryPath, "ProxyEnable"); v != "" {
@@ -92,7 +91,7 @@ func TakeOver(port int) bool {
 	staleSaved := getRegistryValue(registryPath, savedServerKey) != ""
 	if staleSaved || originalServer == selfAddr {
 		clearSaved()
-		setRegistryValue(registryPath, "ProxyEnable", "1")
+		setRegistryDword(registryPath, "ProxyEnable", 1)
 		setRegistryValue(registryPath, "ProxyServer", selfAddr)
 		refresh()
 		return false
@@ -105,7 +104,7 @@ func TakeOver(port int) bool {
 		setRegistryValue(registryPath, savedOverrideKey, originalOverride)
 	}
 
-	setRegistryValue(registryPath, "ProxyEnable", "1")
+	setRegistryDword(registryPath, "ProxyEnable", 1)
 	setRegistryValue(registryPath, "ProxyServer", selfAddr)
 	if originalOverride != "" {
 		setRegistryValue(registryPath, "ProxyOverride", originalOverride)
@@ -135,7 +134,12 @@ func Restore() {
 	savedServer := getRegistryValue(registryPath, savedServerKey)
 	savedOverride := getRegistryValue(registryPath, savedOverrideKey)
 	if savedServer != "" {
-		setRegistryValue(registryPath, "ProxyEnable", savedEnable)
+		// ProxyEnable用REG_DWORD, 兼容旧残值(savedEnable可能来自REG_SZ)
+		enable := uint32(0)
+		if savedEnable == "1" {
+			enable = 1
+		}
+		setRegistryDword(registryPath, "ProxyEnable", enable)
 		setRegistryValue(registryPath, "ProxyServer", savedServer)
 		if savedOverride != "" {
 			setRegistryValue(registryPath, "ProxyOverride", savedOverride)
@@ -143,7 +147,7 @@ func Restore() {
 	} else {
 		// 原本无代理: 直接关闭并删除残留的ProxyServer,
 		// 否则死端口值留在注册表, Steam等直接读ProxyServer的进程仍会去连
-		setRegistryValue(registryPath, "ProxyEnable", "0")
+		setRegistryDword(registryPath, "ProxyEnable", 0)
 		deleteRegistryValue(registryPath, "ProxyServer")
 	}
 	unstashPac()
