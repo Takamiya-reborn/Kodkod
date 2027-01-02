@@ -19,8 +19,9 @@ type Server struct {
 	stopCh   chan struct{}
 }
 
-// Start 启动代理监听
-func Start(port int, cfg *config.Config, certs *cert.Service, resolver ReverseResolver, s *stats.Stats) *Server {
+// Start 同步绑定监听端口: 绑定成功才返回, 后台Serve.
+// 引擎先确认监听成功再接管系统代理, 消灭"代理已指向但端口未监听"的启动空窗
+func Start(port int, cfg *config.Config, certs *cert.Service, resolver ReverseResolver, s *stats.Stats) (*Server, error) {
 	server := &Server{
 		cfg:      cfg,
 		certs:    certs,
@@ -29,8 +30,16 @@ func Start(port int, cfg *config.Config, certs *cert.Service, resolver ReverseRe
 		stopCh:   make(chan struct{}),
 	}
 	statsSource = s
-	go server.listen(port)
-	return server
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", intToStr(port)))
+	if err != nil {
+		return nil, err
+	}
+	log.Info("proxy listening on 127.0.0.1:%d", port)
+	go func() {
+		httpServer := &http.Server{ErrorLog: httpErrorLogger, Handler: server}
+		httpServer.Serve(ln)
+	}()
+	return server, nil
 }
 
 // ListenDirect 监听443直连TLS, 承接hosts接管流量
@@ -51,18 +60,6 @@ func (s *Server) ListenDirect(port int) bool {
 	}()
 	log.Info("client takeover listening on 127.0.0.1:%d", port)
 	return true
-}
-
-// listen 主监听循环
-func (s *Server) listen(port int) {
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", intToStr(port)))
-	if err != nil {
-		log.Error("proxy listen failed: %v", err)
-		return
-	}
-	log.Info("proxy listening on 127.0.0.1:%d", port)
-	httpServer := &http.Server{ErrorLog: httpErrorLogger, Handler: s}
-	httpServer.Serve(ln)
 }
 
 func intToStr(v int) string {

@@ -105,7 +105,16 @@ func (e *Engine) Start() error {
 		}
 	}
 
-	// 系统代理接管(含Clash冲突警告)
+	// 代理服务器: 先同步监听成功, 失败则不动系统设置直接报错,
+	// 避免代理已指向但端口未监听的空窗/悬空
+	servers, startErr := server.Start(e.cfg.HTTPProxyPort, e.cfg, certService, e.resolver, &e.statsInst)
+	if startErr != nil {
+		log.Error("proxy listen %d failed: %v", e.cfg.HTTPProxyPort, startErr)
+		return startErr
+	}
+	e.servers = servers
+
+	// 系统代理接管(含Clash冲突警告): 监听就绪后才引导流量过来
 	if conflict := sysnet.TakeOver(e.cfg.HTTPProxyPort); conflict {
 		log.Warn("系统代理已被其他软件占用(如Clash), kodkod接管后退出时恢复")
 	}
@@ -115,9 +124,6 @@ func (e *Engine) Start() error {
 	// npm/pip双层接管: ~/.npmrc与pip.ini临时代理+镜像, 退出恢复(见pkgmgr.go)
 	sysnet.TakeOverPackageManager(e.cfg.HTTPProxyPort)
 	e.pkgmgr = true
-
-	// 代理服务器
-	e.servers = server.Start(e.cfg.HTTPProxyPort, e.cfg, certService, e.resolver, &e.statsInst)
 	e.running = true
 
 	// 客户端接管: hosts+443直连TLS
